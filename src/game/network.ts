@@ -120,6 +120,7 @@ export class P2PNetworkManager {
   private peerIdMap = new Map<string, string>(); // trystero peerId -> player localId
   private announceInterval: number | null = null;
 
+  private localPlayerName = 'Archmage';
   private localAvatarUrl: string | null = null;
   private avatars = new Map<string, string>();
   private avatarBuffers = new Map<
@@ -158,14 +159,15 @@ export class P2PNetworkManager {
       this.avatars.set(this.localId, this.localAvatarUrl);
     }
 
-    const cleanName = options.playerName.trim() || (this.isHost ? 'Host Warlock' : 'Guest Warlock');
+    const cleanName = options.playerName.trim().slice(0, 16) || (this.isHost ? 'Host Warlock' : 'Guest Warlock');
+    this.localPlayerName = cleanName;
     const roomId = makeRoomId(this.lobbyName);
     const pwd = options.password.trim() || 'warlock-open';
 
     this.members = [
       {
         id: this.localId,
-        name: cleanName,
+        name: this.localPlayerName,
         isHost: this.isHost,
         isBot: false,
         color: PLAYER_PALETTES[0].color,
@@ -251,13 +253,13 @@ export class P2PNetworkManager {
       this.room.onPeerJoin(({ peerId }) => {
         this.connected = true;
         if (!this.isHost) {
-          this.sendAll('hello', { playerId: this.localId, name: cleanName });
+          this.sendAll('hello', { playerId: this.localId, name: this.localPlayerName });
           if (this.localAvatarUrl) {
             this.broadcastAvatar(this.localId, this.localAvatarUrl);
           }
         } else {
           this.broadcastLobby(false);
-          this.sendAll('hello', { playerId: this.localId, name: cleanName, fromHost: true });
+          this.sendAll('hello', { playerId: this.localId, name: this.localPlayerName, fromHost: true });
           // Sync all known custom avatars to newly connected peers
           for (const [pid, url] of this.avatars.entries()) {
             this.broadcastAvatar(pid, url);
@@ -289,13 +291,13 @@ export class P2PNetworkManager {
 
     // Periodic hello pulse for guest until host responds
     if (!this.isHost) {
-      this.sendAll('hello', { playerId: this.localId, name: cleanName });
+      this.sendAll('hello', { playerId: this.localId, name: this.localPlayerName });
       if (this.localAvatarUrl) {
         this.broadcastAvatar(this.localId, this.localAvatarUrl);
       }
       this.announceInterval = window.setInterval(() => {
         if (!this.hostId) {
-          this.sendAll('hello', { playerId: this.localId, name: cleanName });
+          this.sendAll('hello', { playerId: this.localId, name: this.localPlayerName });
           if (this.localAvatarUrl) {
             this.broadcastAvatar(this.localId, this.localAvatarUrl);
           }
@@ -303,6 +305,23 @@ export class P2PNetworkManager {
       }, 1200);
     } else {
       this.broadcastLobby(false);
+    }
+  }
+
+  public setLocalName(nextName: string): void {
+    const clean =
+      nextName.replace(/\s+/g, ' ').trim().slice(0, 16) ||
+      (this.isHost ? 'Host Warlock' : 'Guest Warlock');
+    if (clean === this.localPlayerName) return;
+    this.localPlayerName = clean;
+    this.members = this.members.map((m) =>
+      m.id === this.localId ? { ...m, name: clean } : m
+    );
+    if (this.isHost) {
+      this.broadcastLobby(false);
+    } else {
+      this.sendAll('hello', { playerId: this.localId, name: clean });
+      this.callbacks.onLobbyUpdate(this.buildLobbyPayload(false));
     }
   }
 
@@ -542,11 +561,20 @@ export class P2PNetworkManager {
       case 'hello': {
         const msg = data as { playerId?: string; name?: string; fromHost?: boolean };
         const pid = msg?.playerId || senderId;
+        const incomingName = msg?.name?.replace(/\s+/g, ' ').trim().slice(0, 16) || 'Warlock';
         if (this.isHost && !msg?.fromHost) {
-          if (!this.members.some((m) => m.id === pid) && this.members.length < MAX_PLAYERS) {
+          const existing = this.members.find((m) => m.id === pid);
+          if (existing) {
+            if (existing.name !== incomingName) {
+              existing.name = incomingName;
+              this.broadcastLobby(false);
+            }
+            break;
+          }
+          if (this.members.length < MAX_PLAYERS) {
             this.members.push({
               id: pid,
-              name: msg?.name || 'Warlock',
+              name: incomingName,
               isHost: false,
               isBot: false,
               color: PLAYER_PALETTES[this.members.length % PLAYER_PALETTES.length].color,
@@ -563,8 +591,7 @@ export class P2PNetworkManager {
             this.broadcastAvatar(aid, url);
           }
         } else if (!this.isHost && msg?.fromHost) {
-          const selfMember = this.members.find((m) => m.id === this.localId);
-          this.sendAll('hello', { playerId: this.localId, name: selfMember?.name || 'Warlock' });
+          this.sendAll('hello', { playerId: this.localId, name: this.localPlayerName });
           if (this.localAvatarUrl) {
             this.broadcastAvatar(this.localId, this.localAvatarUrl);
           }

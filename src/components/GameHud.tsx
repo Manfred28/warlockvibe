@@ -28,6 +28,7 @@ export interface HudState {
   targetKills: number;
   activeModifiers: RoundModifier[];
   mayhemTriggered: boolean;
+  isTiebreakerRound: boolean;
   skillsEnabled: boolean;
   arenaPercent: number;
   felhoundSpeed: number;
@@ -91,15 +92,19 @@ export const GameHud: React.FC<GameHudProps> = ({
               {isStandaloneFelhound
                 ? `Round ${hud.roundNumber}`
                 : isFelhound
-                  ? 'Felhound Tiebreaker'
-                  : `Round ${hud.roundNumber}`}
+                  ? 'Hungry Hungry Felhound'
+                  : hud.isTiebreakerRound
+                    ? 'Sudden Death Tiebreaker'
+                    : `Round ${hud.roundNumber}`}
             </span>
             <span className="font-mono-num">
               {isStandaloneFelhound
                 ? `Goal ${hud.targetKills} Wins`
                 : isFelhound
                   ? 'Survivors'
-                  : `Goal ${hud.targetKills}`}
+                  : hud.isTiebreakerRound
+                    ? 'Finalists'
+                    : `Goal ${hud.targetKills}`}
             </span>
           </div>
           <div className="space-y-1">
@@ -286,6 +291,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   Evade the ball carrier · Reflect incoming passes with RMB / E
                 </span>
               )}
+            </div>
+          ) : hud.isTiebreakerRound && !local.alive ? (
+            <div className="flex items-center gap-3 bg-[#110d14]/90 border border-[#352724] rounded-md px-4 py-1.5 text-xs">
+              <span className="text-[#9e9186] font-medium">
+                Spectating Sudden Death tiebreaker
+              </span>
             </div>
           ) : (
             <div className="flex items-center gap-3 bg-[#110d14]/90 border border-[#352724] rounded-md px-3.5 py-1.5">

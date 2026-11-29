@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowLeft, Bot, Play, Plus, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowLeft, Bot, Check, Copy, Link2, Play, Plus, Trash2 } from 'lucide-react';
 import {
   ALL_TOGGLEABLE_MODIFIERS,
   MAX_PLAYERS,
@@ -11,10 +11,13 @@ import { AvatarPicker } from './AvatarPicker';
 
 interface LobbyOverlayProps {
   lobbyName: string;
+  inviteUrl: string;
   isHost: boolean;
   statusText: string;
   members: LobbyMember[];
   localPlayerId: string;
+  playerName: string;
+  onChangePlayerName: (nextName: string) => void;
   gameMode: GameMode;
   targetKills: number;
   matchOptions: MatchOptions;
@@ -31,10 +34,13 @@ interface LobbyOverlayProps {
 
 export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   lobbyName,
+  inviteUrl,
   isHost,
   statusText,
   members,
   localPlayerId,
+  playerName,
+  onChangePlayerName,
   gameMode,
   targetKills,
   matchOptions,
@@ -48,6 +54,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   onStartMatch,
   onLeave,
 }) => {
+  const [copied, setCopied] = useState(false);
   const canStart = isHost && members.length >= 2;
   const isFelhound = gameMode === 'felhound';
   const presets = isFelhound ? [2, 3, 5, 7] : [5, 10, 15, 20];
@@ -56,6 +63,32 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   const localColor = localMember?.color ?? PLAYER_PALETTES[0].color;
   const localAccent =
     PLAYER_PALETTES[(localMember?.slotIndex ?? 0) % PLAYER_PALETTES.length].accent;
+
+  const handleCopyInvite = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+      return;
+    } catch {
+      // Fallback for restricted clipboard contexts / iframes
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = inviteUrl;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore if copy is completely blocked
+    }
+  };
 
   const toggleSingleModifier = (mod: ToggleableModifier) => {
     onChangeMatchOptions({
@@ -91,6 +124,31 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Leave</span>
+          </button>
+        </div>
+
+        {/* Copiable Direct Invite Link */}
+        <div className="mt-3.5 flex flex-wrap sm:flex-nowrap items-center gap-2 bg-[#100d13] border border-[#2d2321] rounded-md px-3 py-2">
+          <Link2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <input
+            type="text"
+            readOnly
+            value={inviteUrl}
+            aria-label="Lobby invite link"
+            onFocus={(e) => e.currentTarget.select()}
+            className="flex-1 min-w-0 bg-transparent text-xs font-mono-num text-[#d6cabe] focus:outline-none truncate select-all"
+          />
+          <button
+            type="button"
+            onClick={handleCopyInvite}
+            className={`px-3 py-1 text-xs font-semibold rounded border transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+              copied
+                ? 'bg-emerald-600/25 border-emerald-400/70 text-emerald-200'
+                : 'bg-[#1e1720] hover:bg-[#2a202c] border-[#3d2e2b] text-amber-200'
+            }`}
+          >
+            {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? 'Copied!' : 'Copy Link'}</span>
           </button>
         </div>
 
@@ -247,15 +305,31 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
           </div>
         )}
 
-        {/* Local Player Custom Avatar Picker & Live Preview */}
-        <div className="mt-4">
-          <AvatarPicker
-            avatarUrl={avatarUrl}
-            outlineColor={localColor}
-            accentColor={localAccent}
-            onChangeAvatar={onChangeAvatar}
-            compact
-          />
+        {/* Local Player Identity: Rename (persisted across sessions) + Custom Avatar Preview */}
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
+          <div className="sm:col-span-5 bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 flex flex-col justify-center">
+            <label htmlFor="lobby-player-name" className="text-[11px] font-medium text-[#a89b90] mb-1">
+              Your Warlock Name
+            </label>
+            <input
+              id="lobby-player-name"
+              type="text"
+              maxLength={16}
+              value={playerName}
+              onChange={(e) => onChangePlayerName(e.target.value)}
+              placeholder="Enter name..."
+              className="w-full px-2.5 py-1.5 text-sm bg-[#161119] border border-[#362825] rounded text-[#f5efe6] focus:outline-none focus:border-orange-500 select-text"
+            />
+          </div>
+          <div className="sm:col-span-7">
+            <AvatarPicker
+              avatarUrl={avatarUrl}
+              outlineColor={localColor}
+              accentColor={localAccent}
+              onChangeAvatar={onChangeAvatar}
+              compact
+            />
+          </div>
         </div>
 
         {/* Connected Roster (displays each player's custom avatar with their mandatory color outline) */}

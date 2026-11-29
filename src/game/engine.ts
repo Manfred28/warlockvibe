@@ -159,6 +159,8 @@ export class WarlockEngine {
   public bannerSubtext = '';
   public roundSummary: RoundSummary | null = null;
   public matchWinnerId: string | null = null;
+  public isTiebreakerRound = false;
+  private tiebreakerContenderIds: string[] = [];
   public isPaused = false;
 
   public players: PlayerState[] = [];
@@ -241,6 +243,8 @@ export class WarlockEngine {
     this.remoteInputs.clear();
     this.matchWinnerId = null;
     this.roundSummary = null;
+    this.isTiebreakerRound = false;
+    this.tiebreakerContenderIds = [];
     this.isPaused = false;
     this.felhoundNextRoundTimer = 0;
     this.killFeed = [];
@@ -456,6 +460,8 @@ export class WarlockEngine {
   public startRound(roundNum: number): void {
     this.roundNumber = roundNum;
     this.phase = 'PLAYING';
+    this.isTiebreakerRound = false;
+    this.tiebreakerContenderIds = [];
     this.arenaRadius = ARENA_INITIAL_RADIUS;
     this.arenaMaxRadius = ARENA_INITIAL_RADIUS;
     this.roundTimer = 0;
@@ -609,13 +615,111 @@ export class WarlockEngine {
   }
 
   /**
-   * Classic Warcraft III Hungry Hungry Felhound tiebreaker:
+   * Sudden Death Tiebreaker:
+   * Triggered whenever 2+ warlocks tie for the top score at or above targetKills.
+   * Forces the Sudden Death modifier (regardless of lobby modifier settings) and only spawns the tied finalists.
+   */
+  public startSuddenDeathTiebreaker(contenderIds: string[]): void {
+    this.phase = 'PLAYING';
+    this.isTiebreakerRound = true;
+    this.tiebreakerContenderIds = [...contenderIds];
+    this.arenaRadius = ARENA_INITIAL_RADIUS;
+    this.arenaMaxRadius = ARENA_INITIAL_RADIUS;
+    this.roundTimer = 0;
+    this.felhoundElapsed = 0;
+    this.looseBallTimer = 0;
+    this.countdownTimer = 2.1;
+    this.roundEndHoldTimer = 0;
+    this.shopAutoStartTimer = -1;
+    this.projectiles = [];
+    this.meteors = [];
+    this.lavaPatches = [];
+    this.lavaBalls = [];
+    this.rootZones = [];
+    this.bushes = [];
+    this.felhound = null;
+    this.ball = null;
+    this.shockwaves = [];
+    this.roundSummary = null;
+    this.lavaSoundAccum.clear();
+
+    // Always force Sudden Death regardless of enabled modifiers
+    this.activeModifiers = ['sudden_death'];
+    this.mayhemTriggered = false;
+
+    this.bannerText = 'SUDDEN DEATH!';
+    this.bannerSubtext = 'Tiebreaker · Only tied leaders compete · Lava closes to 30%';
+    this.emitSound('felhoundStart');
+
+    const contenderSet = new Set(contenderIds);
+    const contenders = this.players.filter((p) => contenderSet.has(p.id));
+    const spawnDist = ARENA_INITIAL_RADIUS * 0.62;
+    let cIdx = 0;
+
+    for (const p of this.players) {
+      p.vx = 0;
+      p.vy = 0;
+      p.roundKills = 0;
+      p.dashCd = 0;
+      p.dashTimer = 0;
+      p.dashInvulnTimer = 0;
+      p.doubleCastTimer = 0;
+      p.shieldCd = 0;
+      p.shieldTimer = 0;
+      p.skillCd = 0;
+      p.stealthTimer = 0;
+      p.iceBlockTimer = 0;
+      p.rootedTimer = 0;
+      p.inBush = false;
+      p.bushRevealTimer = 0;
+      p.hitFlashTimer = 0;
+      p.castRecoilTimer = 0;
+      p.inLava = false;
+      p.lavaExposure = 0;
+      p.lastDamagedBy = null;
+      p.lastDamagedTimer = 0;
+      p.deathTime = -1;
+      p.shopReady = false;
+      p.afterimages = [];
+
+      if (contenderSet.has(p.id)) {
+        const angle = (cIdx / Math.max(1, contenders.length)) * Math.PI * 2 - Math.PI / 4;
+        cIdx++;
+        p.x = Math.cos(angle) * spawnDist;
+        p.y = Math.sin(angle) * spawnDist;
+        p.aimAngle = Math.atan2(-p.y, -p.x);
+        p.maxHp = MAX_HP_BY_LEVEL[p.upgrades.extraLife];
+        p.hp = p.maxHp;
+        p.alive = true;
+        p.maxLives = EXTRA_LIVES_BY_LEVEL[p.upgrades.extraLife];
+        p.livesRemaining = p.maxLives;
+        p.fireballMaxCd = FIREBALL_CD_BY_LEVEL[p.upgrades.fireballCooldown];
+        p.fireballCd = 0.25;
+        p.dashMaxCd = DASH_CD_BY_LEVEL[p.upgrades.dashCooldown];
+        p.shieldMaxCd = SHIELD_CD_BY_LEVEL[p.upgrades.shieldCooldown];
+        p.shieldMaxDuration = SHIELD_DURATION_BY_LEVEL[p.upgrades.shieldCooldown];
+        p.invulnTimer = 0.6;
+      } else {
+        p.alive = false;
+        p.hp = 0;
+        p.livesRemaining = 0;
+        p.x = 9999;
+        p.y = 9999;
+        p.invulnTimer = 0;
+      }
+    }
+  }
+
+  /**
+   * Classic Warcraft III Hungry Hungry Felhound mode:
    * No lava. One player holds the Ball. A giant accelerating Felhound chases the ball-holder.
    * Pass the ball with LMB to make the Felhound switch targets, or kite it in circles!
-   * Last warlock standing wins the match.
+   * Last warlock standing wins the round.
    */
   public startFelhoundTiebreaker(contenderIds?: string[], roundNum?: number): void {
     this.phase = 'FELHOUND';
+    this.isTiebreakerRound = false;
+    this.tiebreakerContenderIds = [];
     if (roundNum !== undefined) {
       this.roundNumber = roundNum;
     }
@@ -2738,7 +2842,10 @@ export class WarlockEngine {
 
   private checkCombatRoundOutcome(dt: number): void {
     const alivePlayers = this.players.filter((p) => p.alive);
-    const hasHumans = this.players.some((p) => !p.isBot);
+    const activeRoster = this.isTiebreakerRound
+      ? this.players.filter((p) => this.tiebreakerContenderIds.includes(p.id))
+      : this.players;
+    const hasHumans = activeRoster.some((p) => !p.isBot);
     const anyHumanAlive = alivePlayers.some((p) => !p.isBot);
     const allHumansEliminated = hasHumans && !anyHumanAlive && alivePlayers.length > 1;
 
@@ -3411,6 +3518,30 @@ export class WarlockEngine {
   private finishRoundWithWinner(winner: PlayerState | null): void {
     this.emitSound('roundWin');
 
+    // Sudden Death Tiebreaker resolution: last tied finalist standing wins the match immediately!
+    if (this.isTiebreakerRound) {
+      if (winner) {
+        this.isTiebreakerRound = false;
+        this.tiebreakerContenderIds = [];
+        this.matchWinnerId = winner.id;
+        this.phase = 'MATCH_OVER';
+        this.roundSummary = {
+          roundNumber: this.roundNumber,
+          winnerId: winner.id,
+          winnerName: winner.name,
+          wasDraw: false,
+          wasFelhoundTiebreaker: false,
+          goldAwarded: {},
+          reason: `${winner.name} won the Sudden Death tiebreaker to claim the Caldera!`,
+        };
+        return;
+      }
+      // Mutual elimination during tiebreaker: rematch Sudden Death between the same tied players!
+      this.pushKillFeed('Mutual kill in tiebreaker! Sudden Death rematch!', '#f87171');
+      this.startSuddenDeathTiebreaker(this.tiebreakerContenderIds);
+      return;
+    }
+
     const goldAwarded: Record<string, { base: number; kills: number; bonus: number }> = {};
     for (const p of this.players) {
       p.gold += ROUND_BASE_GOLD;
@@ -3426,27 +3557,32 @@ export class WarlockEngine {
       .filter((p) => p.kills >= this.targetKills)
       .sort((a, b) => b.kills - a.kills);
 
-    if (qualifiers.length >= 2) {
-      // Draw: 2 or more players reached the score goal! Decide via Hungry Hungry Felhound!
-      this.pushKillFeed(
-        `${qualifiers.length} warlocks reached ${this.targetKills} kills! Hungry Hungry Felhound tiebreaker!`,
-        '#e879f9'
-      );
-      this.startFelhoundTiebreaker(qualifiers.map((p) => p.id));
-      return;
-    }
+    if (qualifiers.length > 0) {
+      const topKills = qualifiers[0].kills;
+      const tiedLeaders = qualifiers.filter((p) => p.kills === topKills);
 
-    if (qualifiers.length === 1) {
-      this.matchWinnerId = qualifiers[0].id;
+      if (tiedLeaders.length >= 2) {
+        // Draw: 2+ warlocks tied at the top score! Final Sudden Death round with only tied players.
+        const names = tiedLeaders.map((p) => p.name).join(' vs ');
+        this.pushKillFeed(
+          `DRAW at ${topKills} kills (${names})! Sudden Death tiebreaker!`,
+          '#f87171'
+        );
+        this.startSuddenDeathTiebreaker(tiedLeaders.map((p) => p.id));
+        return;
+      }
+
+      const champion = tiedLeaders[0];
+      this.matchWinnerId = champion.id;
       this.phase = 'MATCH_OVER';
       this.roundSummary = {
         roundNumber: this.roundNumber,
-        winnerId: qualifiers[0].id,
-        winnerName: qualifiers[0].name,
+        winnerId: champion.id,
+        winnerName: champion.name,
         wasDraw: false,
         wasFelhoundTiebreaker: false,
         goldAwarded,
-        reason: `${qualifiers[0].name} reached ${qualifiers[0].kills} kills and claimed the Caldera!`,
+        reason: `${champion.name} reached ${champion.kills} kills and claimed the Caldera!`,
       };
       return;
     }
@@ -3750,6 +3886,7 @@ export class WarlockEngine {
       skillsEnabled: this.skillsEnabled,
       activeModifiers: [...this.activeModifiers],
       mayhemTriggered: this.mayhemTriggered,
+      isTiebreakerRound: this.isTiebreakerRound,
       skillSelectTimer: Math.round(this.skillSelectTimer * 10) / 10,
       arenaRadius: Math.round(this.arenaRadius * 10) / 10,
       arenaMaxRadius: this.arenaMaxRadius,
@@ -3902,6 +4039,7 @@ export class WarlockEngine {
     this.skillsEnabled = snap.skillsEnabled ?? false;
     this.activeModifiers = snap.activeModifiers ? [...snap.activeModifiers] : [];
     this.mayhemTriggered = Boolean(snap.mayhemTriggered);
+    this.isTiebreakerRound = Boolean(snap.isTiebreakerRound);
     this.skillSelectTimer = snap.skillSelectTimer ?? SKILL_SELECT_DURATION;
     this.arenaRadius = snap.arenaRadius;
     this.arenaMaxRadius = snap.arenaMaxRadius;

@@ -337,6 +337,7 @@ export interface NetworkSnapshot {
   skillsEnabled: boolean;
   activeModifiers: RoundModifier[];
   mayhemTriggered: boolean;
+  isTiebreakerRound: boolean;
   skillSelectTimer: number;
   arenaRadius: number;
   arenaMaxRadius: number;

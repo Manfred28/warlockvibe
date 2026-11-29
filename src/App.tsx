@@ -15,6 +15,14 @@ import {
 } from './game/constants';
 import { WarlockEngine } from './game/engine';
 import { LobbySyncPayload, P2PNetworkManager } from './game/network';
+import {
+  buildLobbyInviteUrl,
+  clearLobbyInviteFromUrl,
+  loadSavedPlayerName,
+  parseLobbyInviteFromUrl,
+  sanitizePlayerName,
+  savePlayerName,
+} from './game/profile';
 import { WarlockRenderer } from './game/renderer';
 import { sound } from './game/sound';
 import {
@@ -34,6 +42,7 @@ export default function App() {
 
   // Lobby state
   const [lobbyName, setLobbyName] = useState('');
+  const [lobbyPassword, setLobbyPassword] = useState('');
   const [isHost, setIsHost] = useState(true);
   const [isSoloMode, setIsSoloMode] = useState(true);
   const [lobbyStatus, setLobbyStatus] = useState('');
@@ -41,6 +50,7 @@ export default function App() {
   const [gameMode, setGameMode] = useState<GameMode>('warlock');
   const [targetKills, setTargetKills] = useState(10);
   const [matchOptions, setMatchOptions] = useState<MatchOptions>(() => createDefaultMatchOptions());
+  const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
   const [avatarUrl, setAvatarUrl] = useState<string | null>(() => loadSavedAvatar());
 
   // Throttled HUD & Shop snapshot for React overlays
@@ -52,6 +62,7 @@ export default function App() {
   const rendererRef = useRef<WarlockRenderer>(new WarlockRenderer());
   const netRef = useRef<P2PNetworkManager | null>(null);
   const localPlayerIdRef = useRef<string>('solo-player');
+  const playerNameRef = useRef<string>(playerName);
   const avatarUrlRef = useRef<string | null>(avatarUrl);
   const isSoloRef = useRef<boolean>(true);
   const isHostRef = useRef<boolean>(true);
@@ -77,6 +88,14 @@ export default function App() {
     setPhase(next);
   }, []);
 
+  const handleChangePlayerName = useCallback((nextName: string) => {
+    const capped = nextName.slice(0, 16);
+    playerNameRef.current = capped;
+    setPlayerName(capped);
+    savePlayerName(capped);
+    netRef.current?.setLocalName(capped);
+  }, []);
+
   const handleChangeAvatar = useCallback((nextUrl: string | null) => {
     avatarUrlRef.current = nextUrl;
     setAvatarUrl(nextUrl);
@@ -97,6 +116,7 @@ export default function App() {
       targetKills: engine.targetKills,
       activeModifiers: [...engine.activeModifiers],
       mayhemTriggered: engine.mayhemTriggered,
+      isTiebreakerRound: engine.isTiebreakerRound,
       skillsEnabled: engine.skillsEnabled,
       arenaPercent: pct,
       felhoundSpeed: engine.felhound ? Math.round(engine.felhound.speed) : 0,
@@ -192,7 +212,41 @@ export default function App() {
     });
 
     netRef.current = net;
+
+    const tryAutoJoinFromUrl = () => {
+      const invite = parseLobbyInviteFromUrl();
+      if (!invite) return;
+      if (
+        phaseRef.current === 'LOBBY' &&
+        net.lobbyName.trim().toLowerCase() === invite.lobbyName.trim().toLowerCase()
+      ) {
+        return;
+      }
+      isSoloRef.current = false;
+      isHostRef.current = false;
+      setIsSoloMode(false);
+      setIsHost(false);
+      setLobbyName(invite.lobbyName);
+      setLobbyPassword(invite.password);
+      localPlayerIdRef.current = net.localId;
+
+      net.connect({
+        mode: 'join',
+        playerName: sanitizePlayerName(playerNameRef.current) || 'Warlock',
+        lobbyName: invite.lobbyName,
+        password: invite.password,
+        gameMode: 'warlock',
+        targetKills: 10,
+        avatarUrl: avatarUrlRef.current,
+      });
+      syncPhase('LOBBY');
+    };
+
+    tryAutoJoinFromUrl();
+    window.addEventListener('hashchange', tryAutoJoinFromUrl);
+
     return () => {
+      window.removeEventListener('hashchange', tryAutoJoinFromUrl);
       net.disconnect();
     };
   }, [refreshHudFromEngine, syncPhase]);
@@ -250,7 +304,7 @@ export default function App() {
 
   const handleCreateLobby = useCallback(
     (
-      playerName: string,
+      nextPlayerName: string,
       name: string,
       password: string,
       mode: GameMode,
@@ -260,19 +314,29 @@ export default function App() {
       sound.unlock();
       const net = netRef.current;
       if (!net) return;
+      const cleanName = sanitizePlayerName(nextPlayerName) || 'Host Warlock';
+      savePlayerName(cleanName);
       isSoloRef.current = false;
       isHostRef.current = true;
       setIsSoloMode(false);
       setIsHost(true);
       setLobbyName(name);
+      setLobbyPassword(password);
       setGameMode(mode);
       setTargetKills(scoreGoal);
       setMatchOptions(options);
       localPlayerIdRef.current = net.localId;
 
+      try {
+        const inviteHash = new URL(buildLobbyInviteUrl(name, password)).hash;
+        window.history.replaceState(null, '', window.location.pathname + window.location.search + inviteHash);
+      } catch {
+        // Ignore history restrictions
+      }
+
       net.connect({
         mode: 'create',
-        playerName,
+        playerName: cleanName,
         lobbyName: name,
         password,
         gameMode: mode,
@@ -286,20 +350,30 @@ export default function App() {
   );
 
   const handleJoinLobby = useCallback(
-    (playerName: string, name: string, password: string) => {
+    (nextPlayerName: string, name: string, password: string) => {
       sound.unlock();
       const net = netRef.current;
       if (!net) return;
+      const cleanName = sanitizePlayerName(nextPlayerName) || 'Guest Warlock';
+      savePlayerName(cleanName);
       isSoloRef.current = false;
       isHostRef.current = false;
       setIsSoloMode(false);
       setIsHost(false);
       setLobbyName(name);
+      setLobbyPassword(password);
       localPlayerIdRef.current = net.localId;
+
+      try {
+        const inviteHash = new URL(buildLobbyInviteUrl(name, password)).hash;
+        window.history.replaceState(null, '', window.location.pathname + window.location.search + inviteHash);
+      } catch {
+        // Ignore history restrictions
+      }
 
       net.connect({
         mode: 'join',
-        playerName,
+        playerName: cleanName,
         lobbyName: name,
         password,
         gameMode: 'warlock',
@@ -313,6 +387,7 @@ export default function App() {
 
   const handleReturnToTitle = useCallback(() => {
     netRef.current?.disconnect();
+    clearLobbyInviteFromUrl();
     engineRef.current.isPaused = false;
     setPaused(false);
     syncPhase('TITLE');
@@ -635,6 +710,8 @@ export default function App() {
     return (
       <TitleScreen
         muted={muted}
+        playerName={playerName}
+        onChangePlayerName={handleChangePlayerName}
         avatarUrl={avatarUrl}
         onChangeAvatar={handleChangeAvatar}
         onToggleMute={handleToggleMute}
@@ -649,10 +726,13 @@ export default function App() {
     return (
       <LobbyOverlay
         lobbyName={lobbyName}
+        inviteUrl={buildLobbyInviteUrl(lobbyName, lobbyPassword)}
         isHost={isHost}
         statusText={lobbyStatus}
         members={lobbyMembers}
         localPlayerId={localPlayerIdRef.current}
+        playerName={playerName}
+        onChangePlayerName={handleChangePlayerName}
         gameMode={gameMode}
         targetKills={targetKills}
         matchOptions={matchOptions}

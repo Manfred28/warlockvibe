@@ -24,7 +24,11 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
   onReturnToTitle,
 }) => {
   const isFelhoundMode = gameMode === 'felhound';
-  const sorted = [...players].sort((a, b) => b.kills - a.kills);
+  const sorted = [...players].sort((a, b) => {
+    if (a.id === winnerId) return -1;
+    if (b.id === winnerId) return 1;
+    return b.kills - a.kills;
+  });
   const winner = players.find((p) => p.id === winnerId) ?? sorted[0];
 
   return (

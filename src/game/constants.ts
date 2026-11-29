@@ -241,7 +241,7 @@ export const REFLECT_MAX_RADIUS = 40;
 // Upgrade Level Curves (Index 0 = Base, 1 = Lv1, 2 = Lv2, 3 = Lv3)
 export const FIREBALL_RADIUS_BY_LEVEL = [13, 18.5, 25, 33] as const;
 export const FIREBALL_SPEED_BY_LEVEL = [445, 515, 590, 670] as const;
-export const FIREBALL_CD_BY_LEVEL = [1.5, 1.32, 1.16, 1.02] as const;
+export const FIREBALL_CD_BY_LEVEL = [1.75, 1.58, 1.41, 1.25] as const;
 export const MAX_HP_BY_LEVEL = [100, 125, 155, 200] as const;
 export const EXTRA_LIVES_BY_LEVEL = [0, 0, 0, 1] as const;
 export const EXTRA_LIFE_REVIVE_HP_RATIO = [0, 0, 0, 0.5] as const;
@@ -276,7 +276,7 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
     shortLabel: 'Cast CD',
     description: 'Shorter cooldown between casts; max level double-casts a second fireball after a slight delay.',
     prices: [1, 3, 5],
-    levelLabels: ['1.50s', '1.32s', '1.16s', '1.02s · Double Cast'],
+    levelLabels: ['1.75s', '1.58s', '1.41s', '1.25s · Double Cast'],
   },
   {
     key: 'extraLife',

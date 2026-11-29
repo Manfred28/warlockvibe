@@ -13,6 +13,8 @@ const KEYART_SRC = `${import.meta.env.BASE_URL}src/assets/images/warlock_arena_k
 
 interface TitleScreenProps {
   muted: boolean;
+  playerName: string;
+  onChangePlayerName: (nextName: string) => void;
   avatarUrl: string | null;
   onChangeAvatar: (nextUrl: string | null) => void;
   onToggleMute: () => void;
@@ -35,6 +37,8 @@ interface TitleScreenProps {
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
   muted,
+  playerName,
+  onChangePlayerName,
   avatarUrl,
   onChangeAvatar,
   onToggleMute,
@@ -44,7 +48,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 }) => {
   const [lobbyAction, setLobbyAction] = useState<'create' | 'join'>('create');
   const [gameMode, setGameMode] = useState<GameMode>('warlock');
-  const [playerName, setPlayerName] = useState('Archmage');
   const [lobbyName, setLobbyName] = useState('caldera-01');
   const [password, setPassword] = useState('');
   const [targetScore, setTargetScore] = useState(10);
@@ -252,7 +255,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       type="text"
                       maxLength={16}
                       value={playerName}
-                      onChange={(e) => setPlayerName(e.target.value)}
+                      onChange={(e) => onChangePlayerName(e.target.value)}
                       className="w-full px-3 py-1.5 text-sm bg-[#0d0a10] border border-[#332724] rounded-md text-[#f5efe6] focus:outline-none focus:border-orange-500"
                     />
                   </div>
