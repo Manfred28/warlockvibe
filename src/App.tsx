@@ -1,0 +1,622 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { GameHud, HudState } from './components/GameHud';
+import { LobbyOverlay } from './components/LobbyOverlay';
+import { MatchOverModal, PauseModal } from './components/MatchOverModal';
+import { ShopOverlay } from './components/ShopOverlay';
+import { TitleScreen } from './components/TitleScreen';
+import { ARENA_INITIAL_RADIUS, BOT_NAMES, FIXED_DT, PLAYER_PALETTES } from './game/constants';
+import { WarlockEngine } from './game/engine';
+import { LobbySyncPayload, P2PNetworkManager } from './game/network';
+import { WarlockRenderer } from './game/renderer';
+import { sound } from './game/sound';
+import { GameMode, GamePhase, LobbyMember, PlayerInput, UpgradeKey } from './game/types';
+
+export default function App() {
+  const [phase, setPhase] = useState<GamePhase>('TITLE');
+  const [muted, setMuted] = useState(false);
+  const [paused, setPaused] = useState(false);
+
+  // Lobby state
+  const [lobbyName, setLobbyName] = useState('');
+  const [isHost, setIsHost] = useState(true);
+  const [isSoloMode, setIsSoloMode] = useState(true);
+  const [lobbyStatus, setLobbyStatus] = useState('');
+  const [lobbyMembers, setLobbyMembers] = useState<LobbyMember[]>([]);
+  const [gameMode, setGameMode] = useState<GameMode>('warlock');
+  const [targetKills, setTargetKills] = useState(10);
+
+  // Throttled HUD & Shop snapshot for React overlays
+  const [hud, setHud] = useState<HudState | null>(null);
+  const [shopTick, setShopTick] = useState(0);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<WarlockEngine>(new WarlockEngine());
+  const rendererRef = useRef<WarlockRenderer>(new WarlockRenderer());
+  const netRef = useRef<P2PNetworkManager | null>(null);
+  const localPlayerIdRef = useRef<string>('solo-player');
+  const isSoloRef = useRef<boolean>(true);
+  const isHostRef = useRef<boolean>(true);
+  const phaseRef = useRef<GamePhase>('TITLE');
+  const lastSoloMembersRef = useRef<LobbyMember[]>([]);
+  const lastTargetKillsRef = useRef<number>(10);
+  const lastGameModeRef = useRef<GameMode>('warlock');
+
+  // Input refs
+  const heldKeysRef = useRef<Set<string>>(new Set());
+  const mouseScreenRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const mouseLeftHeldRef = useRef<boolean>(false);
+  const actionBufferRef = useRef<{ fire: number; dash: number; shield: number }>({
+    fire: 0,
+    dash: 0,
+    shield: 0,
+  });
+
+  const syncPhase = useCallback((next: GamePhase) => {
+    phaseRef.current = next;
+    setPhase(next);
+  }, []);
+
+  const refreshHudFromEngine = useCallback(() => {
+    const engine = engineRef.current;
+    const pct = Math.max(0, Math.min(100, Math.round((engine.arenaRadius / ARENA_INITIAL_RADIUS) * 100)));
+    const holderId = engine.ball?.holderId ?? null;
+    const holder = holderId ? engine.players.find((p) => p.id === holderId) : null;
+    setHud({
+      gameMode: engine.gameMode,
+      phase: engine.phase,
+      roundNumber: engine.roundNumber,
+      targetKills: engine.targetKills,
+      arenaPercent: pct,
+      felhoundSpeed: engine.felhound ? Math.round(engine.felhound.speed) : 0,
+      felhoundBaseSpeed: engine.felhound ? Math.round(engine.felhound.baseSpeed) : 0,
+      ballHolderId: holderId,
+      ballHolderName: holder?.name ?? null,
+      bannerText: engine.bannerText,
+      bannerSubtext: engine.bannerSubtext,
+      players: engine.players.map((p) => ({ ...p, upgrades: { ...p.upgrades } })),
+      localPlayerId: localPlayerIdRef.current,
+      killFeed: [...engine.killFeed],
+    });
+    if (engine.phase !== phaseRef.current && phaseRef.current !== 'TITLE' && phaseRef.current !== 'LOBBY') {
+      syncPhase(engine.phase);
+    }
+    if (engine.phase === 'SHOP') {
+      setShopTick((t) => t + 1);
+    }
+  }, [syncPhase]);
+
+  // Initialize P2P Network Manager once
+  useEffect(() => {
+    const net = new P2PNetworkManager({
+      onLobbyUpdate: (payload: LobbySyncPayload) => {
+        setLobbyMembers(payload.members);
+        setGameMode(payload.gameMode ?? 'warlock');
+        setTargetKills(payload.targetKills);
+      },
+      onMatchStart: (payload: LobbySyncPayload) => {
+        const engine = engineRef.current;
+        const mode = payload.gameMode ?? 'warlock';
+        isSoloRef.current = false;
+        setIsSoloMode(false);
+        setPaused(false);
+        setGameMode(mode);
+        lastSoloMembersRef.current = payload.members;
+        lastTargetKillsRef.current = payload.targetKills;
+        lastGameModeRef.current = mode;
+
+        if (net.isHost) {
+          engine.isRemoteClient = false;
+          engine.initMatch(payload.members, payload.targetKills, 2, mode);
+        } else {
+          engine.isRemoteClient = true;
+          engine.initMatch(payload.members, payload.targetKills, 0, mode);
+        }
+        syncPhase(mode === 'felhound' ? 'FELHOUND' : 'PLAYING');
+        refreshHudFromEngine();
+      },
+      onSnapshot: (snap) => {
+        const engine = engineRef.current;
+        if (!engine.isRemoteClient) return;
+        const cues = engine.applySnapshot(snap);
+        for (const cue of cues) {
+          sound.play(cue);
+        }
+        if (snap.phase !== phaseRef.current) {
+          syncPhase(snap.phase);
+        }
+      },
+      onRemoteInput: (peerId, input) => {
+        engineRef.current.setRemoteInput(peerId, input);
+      },
+      onShopBuy: (peerId, key) => {
+        engineRef.current.purchaseUpgrade(peerId, key);
+      },
+      onShopReady: (peerId, ready) => {
+        engineRef.current.setShopReady(peerId, ready);
+      },
+      onStatusChange: (status) => {
+        setLobbyStatus(status);
+      },
+    });
+
+    netRef.current = net;
+    return () => {
+      net.disconnect();
+    };
+  }, [refreshHudFromEngine, syncPhase]);
+
+  // Quick Solo vs 3 Bots (supports both Warlock Arena & standalone Hungry Hungry Felhound!)
+  const handleQuickBotMatch = useCallback(
+    (playerName: string, mode: GameMode, scoreGoal: number) => {
+      sound.unlock();
+      netRef.current?.disconnect();
+      isSoloRef.current = true;
+      isHostRef.current = true;
+      setIsSoloMode(true);
+      setIsHost(true);
+      setPaused(false);
+      setGameMode(mode);
+      setTargetKills(scoreGoal);
+      localPlayerIdRef.current = 'solo-human';
+
+      const members: LobbyMember[] = [
+        {
+          id: 'solo-human',
+          name: playerName,
+          isHost: true,
+          isBot: false,
+          color: PLAYER_PALETTES[0].color,
+          slotIndex: 0,
+          connected: true,
+        },
+        ...BOT_NAMES.slice(0, 3).map((botName, i) => ({
+          id: `bot-${i + 1}`,
+          name: `${botName} (Bot)`,
+          isHost: false,
+          isBot: true,
+          color: PLAYER_PALETTES[i + 1].color,
+          slotIndex: i + 1,
+          connected: true,
+        })),
+      ];
+
+      lastSoloMembersRef.current = members;
+      lastTargetKillsRef.current = scoreGoal;
+      lastGameModeRef.current = mode;
+
+      const engine = engineRef.current;
+      engine.isRemoteClient = false;
+      engine.initMatch(members, scoreGoal, 0, mode);
+      syncPhase(mode === 'felhound' ? 'FELHOUND' : 'PLAYING');
+      refreshHudFromEngine();
+    },
+    [refreshHudFromEngine, syncPhase]
+  );
+
+  const handleCreateLobby = useCallback(
+    (playerName: string, name: string, password: string, mode: GameMode, scoreGoal: number) => {
+      sound.unlock();
+      const net = netRef.current;
+      if (!net) return;
+      isSoloRef.current = false;
+      isHostRef.current = true;
+      setIsSoloMode(false);
+      setIsHost(true);
+      setLobbyName(name);
+      setGameMode(mode);
+      setTargetKills(scoreGoal);
+      localPlayerIdRef.current = net.localId;
+
+      net.connect({
+        mode: 'create',
+        playerName,
+        lobbyName: name,
+        password,
+        gameMode: mode,
+        targetKills: scoreGoal,
+      });
+      syncPhase('LOBBY');
+    },
+    [syncPhase]
+  );
+
+  const handleJoinLobby = useCallback(
+    (playerName: string, name: string, password: string) => {
+      sound.unlock();
+      const net = netRef.current;
+      if (!net) return;
+      isSoloRef.current = false;
+      isHostRef.current = false;
+      setIsSoloMode(false);
+      setIsHost(false);
+      setLobbyName(name);
+      localPlayerIdRef.current = net.localId;
+
+      net.connect({
+        mode: 'join',
+        playerName,
+        lobbyName: name,
+        password,
+        gameMode: 'warlock',
+        targetKills: 10,
+      });
+      syncPhase('LOBBY');
+    },
+    [syncPhase]
+  );
+
+  const handleReturnToTitle = useCallback(() => {
+    netRef.current?.disconnect();
+    engineRef.current.isPaused = false;
+    setPaused(false);
+    syncPhase('TITLE');
+  }, [syncPhase]);
+
+  const handlePlayAgain = useCallback(() => {
+    sound.unlock();
+    const members = lastSoloMembersRef.current;
+    const scoreGoal = lastTargetKillsRef.current;
+    const mode = lastGameModeRef.current;
+    if (isSoloRef.current) {
+      const engine = engineRef.current;
+      engine.isRemoteClient = false;
+      engine.initMatch(members, scoreGoal, 0, mode);
+      syncPhase(mode === 'felhound' ? 'FELHOUND' : 'PLAYING');
+      refreshHudFromEngine();
+    } else if (netRef.current?.isHost) {
+      netRef.current.startMatch();
+    }
+  }, [refreshHudFromEngine, syncPhase]);
+
+  const handleBuyUpgrade = useCallback(
+    (key: UpgradeKey) => {
+      sound.unlock();
+      const engine = engineRef.current;
+      if (!engine.isRemoteClient) {
+        if (engine.purchaseUpgrade(localPlayerIdRef.current, key)) {
+          sound.play('buy');
+          refreshHudFromEngine();
+        }
+      } else {
+        netRef.current?.sendShopBuy(key);
+        sound.play('buy');
+      }
+    },
+    [refreshHudFromEngine]
+  );
+
+  const handleToggleShopReady = useCallback(() => {
+    sound.unlock();
+    const engine = engineRef.current;
+    const local = engine.players.find((p) => p.id === localPlayerIdRef.current);
+    const nextReady = !(local?.shopReady ?? false);
+    if (!engine.isRemoteClient) {
+      engine.setShopReady(localPlayerIdRef.current, nextReady);
+      refreshHudFromEngine();
+    } else {
+      netRef.current?.sendShopReady(nextReady);
+    }
+  }, [refreshHudFromEngine]);
+
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      sound.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  const handleOpenPause = useCallback(() => {
+    if (phaseRef.current !== 'PLAYING' && phaseRef.current !== 'FELHOUND') return;
+    setPaused((prev) => {
+      const next = !prev;
+      if (isSoloRef.current) {
+        engineRef.current.isPaused = next;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleTriggerFelhoundTest = useCallback(() => {
+    if (!isSoloRef.current) return;
+    engineRef.current.isPaused = false;
+    setPaused(false);
+    engineRef.current.startFelhoundTiebreaker();
+    syncPhase('FELHOUND');
+    refreshHudFromEngine();
+  }, [refreshHudFromEngine, syncPhase]);
+
+  // Global keyboard & pointer listeners
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+
+      const code = e.code;
+      if (code === 'Escape') {
+        if (phaseRef.current === 'PLAYING' || phaseRef.current === 'FELHOUND') {
+          e.preventDefault();
+          handleOpenPause();
+        }
+        return;
+      }
+
+      if (phaseRef.current !== 'PLAYING' && phaseRef.current !== 'FELHOUND') {
+        return;
+      }
+
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+        e.preventDefault();
+      }
+
+      const alreadyHeld = heldKeysRef.current.has(code);
+      heldKeysRef.current.add(code);
+
+      if (!alreadyHeld) {
+        const now = performance.now();
+        if (code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight') {
+          actionBufferRef.current.dash = now + 110;
+        } else if (code === 'KeyE' || code === 'KeyQ') {
+          actionBufferRef.current.shield = now + 110;
+        } else if (code === 'KeyJ' || code === 'KeyF') {
+          actionBufferRef.current.fire = now + 110;
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      heldKeysRef.current.delete(e.code);
+    };
+
+    const onBlur = () => {
+      heldKeysRef.current.clear();
+      mouseLeftHeldRef.current = false;
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [handleOpenPause]);
+
+  // Isolated 60Hz fixed-timestep simulation + requestAnimationFrame render loop
+  useEffect(() => {
+    const isCanvasActive =
+      phase === 'PLAYING' || phase === 'FELHOUND' || phase === 'SHOP' || phase === 'MATCH_OVER';
+    if (!isCanvasActive) return;
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let cssW = window.innerWidth;
+    let cssH = window.innerHeight;
+
+    const resize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cssW = window.innerWidth;
+      cssH = window.innerHeight;
+      canvas.width = Math.floor(cssW * dpr);
+      canvas.height = Math.floor(cssH * dpr);
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    const onMouseMove = (e: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      mouseScreenRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (phaseRef.current !== 'PLAYING' && phaseRef.current !== 'FELHOUND') return;
+      sound.unlock();
+      const now = performance.now();
+      if (e.button === 0) {
+        mouseLeftHeldRef.current = true;
+        actionBufferRef.current.fire = now + 110;
+      } else if (e.button === 2) {
+        actionBufferRef.current.shield = now + 110;
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 0) mouseLeftHeldRef.current = false;
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+
+    canvas.addEventListener('mousemove', onMouseMove);
+    canvas.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+    canvas.addEventListener('contextmenu', onContextMenu);
+
+    let rafId = 0;
+    let lastTime = performance.now();
+    let accumulator = 0;
+    let hudTimer = 0;
+    let snapTickCounter = 0;
+
+    const buildLocalInput = (): PlayerInput => {
+      const keys = heldKeysRef.current;
+      let moveX = 0;
+      let moveY = 0;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) moveX -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) moveX += 1;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) moveY -= 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) moveY += 1;
+
+      const worldAim = rendererRef.current.screenToWorld(
+        mouseScreenRef.current.x || cssW * 0.5,
+        mouseScreenRef.current.y || cssH * 0.5,
+        cssW,
+        cssH,
+        engineRef.current.phase === 'FELHOUND'
+      );
+
+      const now = performance.now();
+      const fire = mouseLeftHeldRef.current || now <= actionBufferRef.current.fire;
+      const dash = now <= actionBufferRef.current.dash;
+      const shield = now <= actionBufferRef.current.shield;
+
+      if (dash) actionBufferRef.current.dash = 0;
+      if (shield) actionBufferRef.current.shield = 0;
+      if (!mouseLeftHeldRef.current && fire) actionBufferRef.current.fire = 0;
+
+      return {
+        moveX,
+        moveY,
+        aimX: worldAim.x,
+        aimY: worldAim.y,
+        fire,
+        dash,
+        shield,
+      };
+    };
+
+    const loop = (now: number) => {
+      const rawDt = (now - lastTime) / 1000;
+      lastTime = now;
+      const clampedDt = Math.min(Math.max(rawDt, 0), 0.05);
+      accumulator += clampedDt;
+
+      const engine = engineRef.current;
+      const net = netRef.current;
+
+      while (accumulator >= FIXED_DT) {
+        const input = buildLocalInput();
+        engine.step(localPlayerIdRef.current, input);
+
+        const cues = engine.drainSoundCues();
+        for (const cue of cues) {
+          sound.play(cue);
+        }
+
+        if (!isSoloRef.current && net) {
+          if (isHostRef.current) {
+            snapTickCounter++;
+            if (snapTickCounter % 2 === 0 || cues.length > 0) {
+              net.sendSnapshot(engine.createSnapshot(cues));
+            }
+          } else {
+            net.sendInput(input);
+          }
+        }
+
+        accumulator -= FIXED_DT;
+      }
+
+      rendererRef.current.render(ctx, engine, cssW, cssH, localPlayerIdRef.current, now / 1000);
+
+      hudTimer += clampedDt;
+      if (hudTimer >= 0.055) {
+        hudTimer = 0;
+        refreshHudFromEngine();
+      }
+
+      rafId = requestAnimationFrame(loop);
+    };
+
+    rafId = requestAnimationFrame(loop);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', resize);
+      canvas.removeEventListener('mousemove', onMouseMove);
+      canvas.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      canvas.removeEventListener('contextmenu', onContextMenu);
+    };
+  }, [phase, refreshHudFromEngine]);
+
+  if (phase === 'TITLE') {
+    return (
+      <TitleScreen
+        muted={muted}
+        onToggleMute={handleToggleMute}
+        onQuickBotMatch={handleQuickBotMatch}
+        onCreateLobby={handleCreateLobby}
+        onJoinLobby={handleJoinLobby}
+      />
+    );
+  }
+
+  if (phase === 'LOBBY') {
+    return (
+      <LobbyOverlay
+        lobbyName={lobbyName}
+        isHost={isHost}
+        statusText={lobbyStatus}
+        members={lobbyMembers}
+        gameMode={gameMode}
+        targetKills={targetKills}
+        onChangeGameMode={(m) => netRef.current?.setGameMode(m)}
+        onChangeTargetKills={(kills) => netRef.current?.setTargetKills(kills)}
+        onAddBot={() => netRef.current?.addBot()}
+        onRemoveBot={(id) => netRef.current?.removeBot(id)}
+        onStartMatch={() => netRef.current?.startMatch()}
+        onLeave={handleReturnToTitle}
+      />
+    );
+  }
+
+  const engine = engineRef.current;
+  void shopTick;
+
+  return (
+    <div className="relative w-full h-full overflow-hidden bg-[#0e0b0f]">
+      <canvas ref={canvasRef} className="block w-full h-full cursor-crosshair" />
+
+      {hud && (phase === 'PLAYING' || phase === 'FELHOUND') && (
+        <GameHud
+          hud={hud}
+          muted={muted}
+          onToggleMute={handleToggleMute}
+          onOpenPause={handleOpenPause}
+        />
+      )}
+
+      {phase === 'SHOP' && (
+        <ShopOverlay
+          roundSummary={engine.roundSummary}
+          shopTimer={engine.shopTimer}
+          players={engine.players}
+          localPlayerId={localPlayerIdRef.current}
+          targetKills={engine.targetKills}
+          onBuyUpgrade={handleBuyUpgrade}
+          onToggleReady={handleToggleShopReady}
+        />
+      )}
+
+      {paused && (phase === 'PLAYING' || phase === 'FELHOUND') && (
+        <PauseModal
+          isSoloMode={isSoloMode}
+          gameMode={engine.gameMode}
+          onResume={handleOpenPause}
+          onTriggerFelhoundTest={handleTriggerFelhoundTest}
+          onReturnToTitle={handleReturnToTitle}
+        />
+      )}
+
+      {phase === 'MATCH_OVER' && (
+        <MatchOverModal
+          gameMode={engine.gameMode}
+          players={engine.players}
+          winnerId={engine.matchWinnerId}
+          targetKills={engine.targetKills}
+          summary={engine.roundSummary}
+          isHostOrSolo={isSoloMode || isHost}
+          onPlayAgain={handlePlayAgain}
+          onReturnToTitle={handleReturnToTitle}
+        />
+      )}
+    </div>
+  );
+}

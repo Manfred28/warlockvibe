@@ -1,0 +1,6 @@
+{
+  "name": "Warlock Caldera",
+  "description": "Classic Warcraft III inspired top-down Warlock arena brawler with shrinking lava, dash-boosted projectile reflection, clashing fireballs, between-round upgrades, Hungry Hungry Felhound tiebreakers, and serverless P2P WebRTC lobbies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
