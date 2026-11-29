@@ -1,11 +1,28 @@
 import { joinRoom, type MessageAction, type Room, type JsonValue } from 'trystero';
-import { BOT_NAMES, MAX_PLAYERS, PLAYER_PALETTES } from './constants';
-import { GameMode, LobbyMember, NetworkSnapshot, PlayerInput, UpgradeKey } from './types';
+import { isValidAvatarDataUrl } from './avatar';
+import {
+  BOT_NAMES,
+  createDefaultEnabledModifiers,
+  createDefaultMatchOptions,
+  DEFAULT_MODIFIER_CHANCE,
+  MAX_PLAYERS,
+  PLAYER_PALETTES,
+} from './constants';
+import {
+  GameMode,
+  LobbyMember,
+  MatchOptions,
+  NetworkSnapshot,
+  PlayerInput,
+  SkillKey,
+  UpgradeKey,
+} from './types';
 
 export interface LobbySyncPayload {
   members: LobbyMember[];
   gameMode: GameMode;
   targetKills: number;
+  matchOptions: MatchOptions;
   hostId: string;
   started: boolean;
 }
@@ -17,6 +34,8 @@ export interface NetworkCallbacks {
   onRemoteInput: (peerId: string, input: PlayerInput) => void;
   onShopBuy: (peerId: string, key: UpgradeKey) => void;
   onShopReady: (peerId: string, ready: boolean) => void;
+  onSkillSelect: (peerId: string, skill: SkillKey) => void;
+  onAvatarUpdate: (playerId: string, avatarUrl: string | null) => void;
   onStatusChange: (status: string) => void;
 }
 
@@ -25,6 +44,17 @@ interface LocalEnvelope {
   senderId: string;
   data: unknown;
 }
+
+interface AvatarChunkMsg {
+  playerId: string;
+  clear?: boolean;
+  txId?: string;
+  idx?: number;
+  total?: number;
+  chunk?: string;
+}
+
+const AVATAR_CHUNK_SIZE = 12_000;
 
 function makeRoomId(lobbyName: string): string {
   const clean = lobbyName.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
@@ -40,6 +70,23 @@ function simpleHash(input: string): string {
   return (h >>> 0).toString(36);
 }
 
+function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions {
+  const defaults = createDefaultMatchOptions();
+  const chance =
+    typeof raw?.modifierChance === 'number' && Number.isFinite(raw.modifierChance)
+      ? Math.max(0, Math.min(100, Math.round(raw.modifierChance)))
+      : DEFAULT_MODIFIER_CHANCE;
+  return {
+    modifiersEnabled: raw?.modifiersEnabled ?? defaults.modifiersEnabled,
+    modifierChance: chance,
+    enabledModifiers: {
+      ...createDefaultEnabledModifiers(),
+      ...(raw?.enabledModifiers ?? {}),
+    },
+    skillsEnabled: raw?.skillsEnabled ?? defaults.skillsEnabled,
+  };
+}
+
 /**
  * Zero-backend P2P multiplayer manager for static hosting (GitHub Pages).
  * Runs WebRTC DataChannels via Trystero (Nostr relays + Google STUN + AES-GCM room password)
@@ -52,6 +99,7 @@ export class P2PNetworkManager {
   public members: LobbyMember[] = [];
   public gameMode: GameMode = 'warlock';
   public targetKills = 10;
+  public matchOptions: MatchOptions = createDefaultMatchOptions();
   public hostId = '';
   public connected = false;
 
@@ -66,9 +114,18 @@ export class P2PNetworkManager {
   private actSnap: MessageAction<JsonValue> | null = null;
   private actBuy: MessageAction<JsonValue> | null = null;
   private actReady: MessageAction<JsonValue> | null = null;
+  private actSkill: MessageAction<JsonValue> | null = null;
+  private actAvatar: MessageAction<JsonValue> | null = null;
 
   private peerIdMap = new Map<string, string>(); // trystero peerId -> player localId
   private announceInterval: number | null = null;
+
+  private localAvatarUrl: string | null = null;
+  private avatars = new Map<string, string>();
+  private avatarBuffers = new Map<
+    string,
+    { txId: string; total: number; chunks: string[]; received: number }
+  >();
 
   constructor(callbacks: NetworkCallbacks) {
     this.callbacks = callbacks;
@@ -82,6 +139,8 @@ export class P2PNetworkManager {
     password: string;
     gameMode: GameMode;
     targetKills: number;
+    matchOptions?: MatchOptions;
+    avatarUrl?: string | null;
   }): void {
     this.disconnect();
 
@@ -89,7 +148,15 @@ export class P2PNetworkManager {
     this.lobbyName = options.lobbyName.trim();
     this.gameMode = options.gameMode;
     this.targetKills = options.targetKills;
+    this.matchOptions = normalizeMatchOptions(options.matchOptions);
     this.hostId = this.isHost ? this.localId : '';
+    this.localAvatarUrl =
+      options.avatarUrl && isValidAvatarDataUrl(options.avatarUrl) ? options.avatarUrl : null;
+    this.avatars.clear();
+    this.avatarBuffers.clear();
+    if (this.localAvatarUrl) {
+      this.avatars.set(this.localId, this.localAvatarUrl);
+    }
 
     const cleanName = options.playerName.trim() || (this.isHost ? 'Host Warlock' : 'Guest Warlock');
     const roomId = makeRoomId(this.lobbyName);
@@ -104,6 +171,7 @@ export class P2PNetworkManager {
         color: PLAYER_PALETTES[0].color,
         slotIndex: 0,
         connected: true,
+        avatarUrl: this.localAvatarUrl ?? undefined,
       },
     ];
 
@@ -146,6 +214,8 @@ export class P2PNetworkManager {
       this.actSnap = this.room.makeAction<JsonValue>('snap');
       this.actBuy = this.room.makeAction<JsonValue>('buy');
       this.actReady = this.room.makeAction<JsonValue>('ready');
+      this.actSkill = this.room.makeAction<JsonValue>('skill');
+      this.actAvatar = this.room.makeAction<JsonValue>('avatar');
 
       this.actHello.onMessage((data, ctx) => {
         const payload = data as { playerId?: string; name?: string };
@@ -169,15 +239,29 @@ export class P2PNetworkManager {
         const mappedId = this.peerIdMap.get(ctx.peerId) || ctx.peerId;
         this.handleIncoming('ready', data, mappedId);
       });
+      this.actSkill.onMessage((data, ctx) => {
+        const mappedId = this.peerIdMap.get(ctx.peerId) || ctx.peerId;
+        this.handleIncoming('skill', data, mappedId);
+      });
+      this.actAvatar.onMessage((data, ctx) => {
+        const mappedId = this.peerIdMap.get(ctx.peerId) || ctx.peerId;
+        this.handleIncoming('avatar', data, mappedId);
+      });
 
       this.room.onPeerJoin(({ peerId }) => {
         this.connected = true;
         if (!this.isHost) {
           this.sendAll('hello', { playerId: this.localId, name: cleanName });
+          if (this.localAvatarUrl) {
+            this.broadcastAvatar(this.localId, this.localAvatarUrl);
+          }
         } else {
           this.broadcastLobby(false);
-          // Ask new peer to identify
           this.sendAll('hello', { playerId: this.localId, name: cleanName, fromHost: true });
+          // Sync all known custom avatars to newly connected peers
+          for (const [pid, url] of this.avatars.entries()) {
+            this.broadcastAvatar(pid, url);
+          }
         }
         void peerId;
       });
@@ -185,6 +269,8 @@ export class P2PNetworkManager {
       this.room.onPeerLeave(({ peerId }) => {
         const playerId = this.peerIdMap.get(peerId) || peerId;
         this.peerIdMap.delete(peerId);
+        this.avatars.delete(playerId);
+        this.avatarBuffers.delete(playerId);
         if (this.isHost) {
           this.members = this.members.filter((m) => m.id !== playerId);
           this.reassignSlots();
@@ -204,14 +290,38 @@ export class P2PNetworkManager {
     // Periodic hello pulse for guest until host responds
     if (!this.isHost) {
       this.sendAll('hello', { playerId: this.localId, name: cleanName });
+      if (this.localAvatarUrl) {
+        this.broadcastAvatar(this.localId, this.localAvatarUrl);
+      }
       this.announceInterval = window.setInterval(() => {
         if (!this.hostId) {
           this.sendAll('hello', { playerId: this.localId, name: cleanName });
+          if (this.localAvatarUrl) {
+            this.broadcastAvatar(this.localId, this.localAvatarUrl);
+          }
         }
       }, 1200);
     } else {
       this.broadcastLobby(false);
     }
+  }
+
+  public setLocalAvatar(avatarUrl: string | null): void {
+    const valid = avatarUrl && isValidAvatarDataUrl(avatarUrl) ? avatarUrl : null;
+    this.localAvatarUrl = valid;
+    if (valid) {
+      this.avatars.set(this.localId, valid);
+    } else {
+      this.avatars.delete(this.localId);
+    }
+    this.attachAvatarsToMembers();
+    this.broadcastAvatar(this.localId, valid);
+    this.callbacks.onAvatarUpdate(this.localId, valid);
+    this.callbacks.onLobbyUpdate(this.buildLobbyPayload(false));
+  }
+
+  public getAvatar(playerId: string): string | undefined {
+    return this.avatars.get(playerId);
   }
 
   public addBot(): void {
@@ -251,17 +361,28 @@ export class P2PNetworkManager {
     this.broadcastLobby(false);
   }
 
+  public setMatchOptions(opts: Partial<MatchOptions>): void {
+    if (!this.isHost) return;
+    this.matchOptions = normalizeMatchOptions({
+      ...this.matchOptions,
+      ...opts,
+      enabledModifiers: {
+        ...this.matchOptions.enabledModifiers,
+        ...(opts.enabledModifiers ?? {}),
+      },
+    });
+    this.broadcastLobby(false);
+  }
+
   public startMatch(): void {
     if (!this.isHost) return;
-    const payload: LobbySyncPayload = {
-      members: this.members,
-      gameMode: this.gameMode,
-      targetKills: this.targetKills,
-      hostId: this.localId,
-      started: true,
-    };
-    this.sendAll('start', payload);
-    this.callbacks.onMatchStart(payload);
+    // Re-sync all avatars right before match start so nobody misses a peer's custom model
+    for (const [pid, url] of this.avatars.entries()) {
+      this.broadcastAvatar(pid, url);
+    }
+    const wirePayload = this.buildWireLobbyPayload(true);
+    this.sendAll('start', wirePayload);
+    this.callbacks.onMatchStart(this.buildLobbyPayload(true));
   }
 
   public sendInput(input: PlayerInput): void {
@@ -275,6 +396,7 @@ export class P2PNetworkManager {
       fire: input.fire,
       dash: input.dash,
       shield: input.shield,
+      skill: input.skill,
     });
   }
 
@@ -293,6 +415,11 @@ export class P2PNetworkManager {
     this.sendAll('ready', { playerId: this.localId, ready });
   }
 
+  public sendSkillSelect(skill: SkillKey): void {
+    if (this.isHost) return;
+    this.sendAll('skill', { playerId: this.localId, skill });
+  }
+
   public disconnect(): void {
     if (this.announceInterval !== null) {
       window.clearInterval(this.announceInterval);
@@ -307,6 +434,7 @@ export class P2PNetworkManager {
       this.bc = null;
     }
     this.peerIdMap.clear();
+    this.avatarBuffers.clear();
     this.connected = false;
     this.hostId = '';
   }
@@ -316,19 +444,71 @@ export class P2PNetworkManager {
       ...m,
       slotIndex: idx,
       color: PLAYER_PALETTES[idx % PLAYER_PALETTES.length].color,
+      avatarUrl: this.avatars.get(m.id),
     }));
   }
 
-  private broadcastLobby(started: boolean): void {
-    const payload: LobbySyncPayload = {
-      members: this.members,
+  private attachAvatarsToMembers(): void {
+    this.members = this.members.map((m) => ({
+      ...m,
+      avatarUrl: this.avatars.get(m.id),
+    }));
+  }
+
+  private buildLobbyPayload(started: boolean): LobbySyncPayload {
+    return {
+      members: this.members.map((m) => ({
+        ...m,
+        avatarUrl: this.avatars.get(m.id),
+      })),
       gameMode: this.gameMode,
       targetKills: this.targetKills,
-      hostId: this.localId,
+      matchOptions: {
+        ...this.matchOptions,
+        enabledModifiers: { ...this.matchOptions.enabledModifiers },
+      },
+      hostId: this.isHost ? this.localId : this.hostId,
       started,
     };
-    this.sendAll('lobby', payload);
-    this.callbacks.onLobbyUpdate(payload);
+  }
+
+  /** Strips heavy avatar data URLs from control payloads (sent separately via chunked 'avatar' channel) */
+  private buildWireLobbyPayload(started: boolean): LobbySyncPayload {
+    return {
+      members: this.members.map(({ avatarUrl: _omit, ...rest }) => rest),
+      gameMode: this.gameMode,
+      targetKills: this.targetKills,
+      matchOptions: {
+        ...this.matchOptions,
+        enabledModifiers: { ...this.matchOptions.enabledModifiers },
+      },
+      hostId: this.isHost ? this.localId : this.hostId,
+      started,
+    };
+  }
+
+  private broadcastLobby(started: boolean): void {
+    this.sendAll('lobby', this.buildWireLobbyPayload(started));
+    this.callbacks.onLobbyUpdate(this.buildLobbyPayload(started));
+  }
+
+  private broadcastAvatar(playerId: string, avatarUrl: string | null): void {
+    if (!avatarUrl) {
+      this.sendAll('avatar', { playerId, clear: true } satisfies AvatarChunkMsg);
+      return;
+    }
+    const txId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const total = Math.max(1, Math.ceil(avatarUrl.length / AVATAR_CHUNK_SIZE));
+    for (let idx = 0; idx < total; idx++) {
+      const chunk = avatarUrl.slice(idx * AVATAR_CHUNK_SIZE, (idx + 1) * AVATAR_CHUNK_SIZE);
+      this.sendAll('avatar', {
+        playerId,
+        txId,
+        idx,
+        total,
+        chunk,
+      } satisfies AvatarChunkMsg);
+    }
   }
 
   private sendAll(channel: string, data: unknown): void {
@@ -348,6 +528,8 @@ export class P2PNetworkManager {
       snap: this.actSnap,
       buy: this.actBuy,
       ready: this.actReady,
+      skill: this.actSkill,
+      avatar: this.actAvatar,
     };
     const action = actionMap[channel];
     if (action) {
@@ -370,15 +552,22 @@ export class P2PNetworkManager {
               color: PLAYER_PALETTES[this.members.length % PLAYER_PALETTES.length].color,
               slotIndex: this.members.length,
               connected: true,
+              avatarUrl: this.avatars.get(pid),
             });
             this.reassignSlots();
           }
           this.connected = true;
           this.callbacks.onStatusChange(`${this.members.filter((m) => !m.isBot).length} player(s) connected`);
           this.broadcastLobby(false);
+          for (const [aid, url] of this.avatars.entries()) {
+            this.broadcastAvatar(aid, url);
+          }
         } else if (!this.isHost && msg?.fromHost) {
           const selfMember = this.members.find((m) => m.id === this.localId);
           this.sendAll('hello', { playerId: this.localId, name: selfMember?.name || 'Warlock' });
+          if (this.localAvatarUrl) {
+            this.broadcastAvatar(this.localId, this.localAvatarUrl);
+          }
         }
         break;
       }
@@ -386,23 +575,93 @@ export class P2PNetworkManager {
         if (this.isHost) return;
         const payload = data as LobbySyncPayload;
         if (!payload?.members) return;
-        this.members = payload.members;
+        this.members = payload.members.map((m) => ({
+          ...m,
+          avatarUrl: this.avatars.get(m.id),
+        }));
         this.gameMode = payload.gameMode ?? 'warlock';
         this.targetKills = payload.targetKills;
+        this.matchOptions = normalizeMatchOptions(payload.matchOptions);
         this.hostId = payload.hostId;
         this.connected = true;
         this.callbacks.onStatusChange('Connected to Host');
-        this.callbacks.onLobbyUpdate(payload);
+        this.callbacks.onLobbyUpdate(this.buildLobbyPayload(false));
         break;
       }
       case 'start': {
         if (this.isHost) return;
         const payload = data as LobbySyncPayload;
-        this.members = payload.members;
+        this.members = payload.members.map((m) => ({
+          ...m,
+          avatarUrl: this.avatars.get(m.id),
+        }));
         this.gameMode = payload.gameMode ?? 'warlock';
         this.targetKills = payload.targetKills;
+        this.matchOptions = normalizeMatchOptions(payload.matchOptions);
         this.hostId = payload.hostId;
-        this.callbacks.onMatchStart(payload);
+        this.callbacks.onMatchStart(this.buildLobbyPayload(true));
+        break;
+      }
+      case 'avatar': {
+        const msg = data as AvatarChunkMsg;
+        const pid = msg?.playerId || senderId;
+        if (!pid || pid === this.localId) return;
+
+        if (msg.clear) {
+          this.avatars.delete(pid);
+          this.avatarBuffers.delete(pid);
+          this.attachAvatarsToMembers();
+          this.callbacks.onAvatarUpdate(pid, null);
+          this.callbacks.onLobbyUpdate(this.buildLobbyPayload(false));
+          if (this.isHost) {
+            this.broadcastAvatar(pid, null);
+          }
+          return;
+        }
+
+        if (
+          typeof msg.txId !== 'string' ||
+          typeof msg.idx !== 'number' ||
+          typeof msg.total !== 'number' ||
+          typeof msg.chunk !== 'string' ||
+          msg.total < 1 ||
+          msg.total > 80 ||
+          msg.idx < 0 ||
+          msg.idx >= msg.total
+        ) {
+          return;
+        }
+
+        let buf = this.avatarBuffers.get(pid);
+        if (!buf || buf.txId !== msg.txId || buf.total !== msg.total) {
+          buf = {
+            txId: msg.txId,
+            total: msg.total,
+            chunks: new Array<string>(msg.total).fill(''),
+            received: 0,
+          };
+          this.avatarBuffers.set(pid, buf);
+        }
+        if (buf.chunks[msg.idx] === '') {
+          buf.chunks[msg.idx] = msg.chunk;
+          buf.received += 1;
+        }
+
+        if (buf.received === buf.total) {
+          const full = buf.chunks.join('');
+          this.avatarBuffers.delete(pid);
+          if (isValidAvatarDataUrl(full)) {
+            const changed = this.avatars.get(pid) !== full;
+            this.avatars.set(pid, full);
+            this.attachAvatarsToMembers();
+            this.callbacks.onAvatarUpdate(pid, full);
+            this.callbacks.onLobbyUpdate(this.buildLobbyPayload(false));
+            // Host relays newly received guest avatars to all other guests
+            if (this.isHost && changed) {
+              this.broadcastAvatar(pid, full);
+            }
+          }
+        }
         break;
       }
       case 'input': {
@@ -416,6 +675,7 @@ export class P2PNetworkManager {
           fire: Boolean(inp.fire),
           dash: Boolean(inp.dash),
           shield: Boolean(inp.shield),
+          skill: Boolean(inp.skill),
         });
         break;
       }
@@ -436,6 +696,14 @@ export class P2PNetworkManager {
         if (!this.isHost) return;
         const msg = data as { playerId?: string; ready: boolean };
         this.callbacks.onShopReady(msg.playerId || senderId, Boolean(msg.ready));
+        break;
+      }
+      case 'skill': {
+        if (!this.isHost) return;
+        const msg = data as { playerId?: string; skill: SkillKey };
+        if (msg?.skill) {
+          this.callbacks.onSkillSelect(msg.playerId || senderId, msg.skill);
+        }
         break;
       }
     }

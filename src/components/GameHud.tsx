@@ -1,12 +1,34 @@
 import React from 'react';
-import { Flame, Pause, Shield, Volume2, VolumeX, Wind } from 'lucide-react';
-import { GameMode, GamePhase, KillFeedItem, PlayerState } from '../game/types';
+import {
+  CircleDot,
+  EyeOff,
+  Flame,
+  Pause,
+  Shield,
+  Snowflake,
+  Volume2,
+  VolumeX,
+  Wind,
+  Zap,
+} from 'lucide-react';
+import { getSkillDef, MODIFIER_META } from '../game/constants';
+import {
+  GameMode,
+  GamePhase,
+  KillFeedItem,
+  PlayerState,
+  RoundModifier,
+  SkillKey,
+} from '../game/types';
 
 export interface HudState {
   gameMode: GameMode;
   phase: GamePhase;
   roundNumber: number;
   targetKills: number;
+  activeModifiers: RoundModifier[];
+  mayhemTriggered: boolean;
+  skillsEnabled: boolean;
   arenaPercent: number;
   felhoundSpeed: number;
   felhoundBaseSpeed: number;
@@ -18,6 +40,13 @@ export interface HudState {
   localPlayerId: string;
   killFeed: KillFeedItem[];
 }
+
+const SKILL_ICON: Record<SkillKey, React.ReactNode> = {
+  stealth: <EyeOff className="w-4 h-4" />,
+  ice_block: <Snowflake className="w-4 h-4" />,
+  root_orb: <CircleDot className="w-4 h-4" />,
+  blink: <Zap className="w-4 h-4" />,
+};
 
 interface GameHudProps {
   hud: HudState;
@@ -35,7 +64,9 @@ export const GameHud: React.FC<GameHudProps> = ({
   const local = hud.players.find((p) => p.id === hud.localPlayerId);
   const isFelhound = hud.phase === 'FELHOUND';
   const isStandaloneFelhound = hud.gameMode === 'felhound';
-  const localHoldsBall = isFelhound && hud.ballHolderId === hud.localPlayerId;
+  const hasFelhoundMod = !isFelhound && hud.activeModifiers.includes('felhound_arena');
+  const passMode = isFelhound || hasFelhoundMod;
+  const localHoldsBall = passMode && hud.ballHolderId === hud.localPlayerId;
 
   const sortedPlayers = [...hud.players].sort((a, b) => {
     if (isStandaloneFelhound) {
@@ -74,7 +105,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="space-y-1">
             {sortedPlayers.map((p) => {
               const isMe = p.id === hud.localPlayerId;
-              const holdsBall = isFelhound && hud.ballHolderId === p.id;
+              const holdsBall = passMode && hud.ballHolderId === p.id;
               return (
                 <div
                   key={p.id}
@@ -107,6 +138,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </>
                     ) : (
                       <>
+                        {holdsBall && p.alive && (
+                          <span className="text-amber-300 font-bold text-[10px]">BALL</span>
+                        )}
                         <span className="text-amber-300">{p.gold}g</span>
                         <span className="font-bold text-[#f5efe6] w-7 text-right">{p.kills}</span>
                       </>
@@ -136,7 +170,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs">
               <span className="text-[#b8aca0]">Safe Basalt</span>
               <span
                 className={`font-mono-num font-bold ${
@@ -145,6 +179,41 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 {hud.arenaPercent}%
               </span>
+              {hud.activeModifiers.length > 0 && (
+                <>
+                  <span className="text-[#786b63]">·</span>
+                  {hud.mayhemTriggered && (
+                    <span
+                      className="font-mono-num font-bold tracking-wide"
+                      style={{ color: MODIFIER_META.mayhem.color }}
+                    >
+                      MAYHEM:
+                    </span>
+                  )}
+                  {hud.activeModifiers.map((mod, idx) => (
+                    <React.Fragment key={mod}>
+                      {idx > 0 && <span className="text-[#786b63]">+</span>}
+                      <span
+                        className="font-mono-num font-bold tracking-wide"
+                        style={{ color: MODIFIER_META[mod].color }}
+                      >
+                        {MODIFIER_META[mod].shortLabel}
+                      </span>
+                    </React.Fragment>
+                  ))}
+                </>
+              )}
+              {hasFelhoundMod && (
+                <>
+                  <span className="text-[#786b63]">·</span>
+                  <span className="font-mono-num text-[#d6cabe]">
+                    Hound <strong className="text-rose-300">{hud.felhoundSpeed}</strong>
+                  </span>
+                  <span className="text-amber-300 font-medium">
+                    {hud.ballHolderName ? `Ball: ${hud.ballHolderName}` : 'Ball loose'}
+                  </span>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -171,7 +240,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
 
           {hud.killFeed.length > 0 && (
-            <div className="space-y-1 text-right max-w-[270px]">
+            <div className="space-y-1 text-right max-w-[280px]">
               {hud.killFeed.slice(0, 3).map((item) => (
                 <div
                   key={item.id}
@@ -241,22 +310,37 @@ export const GameHud: React.FC<GameHudProps> = ({
                   +{local.livesRemaining} {local.livesRemaining === 1 ? 'Life' : 'Lives'}
                 </span>
               )}
+              {localHoldsBall && local.alive && (
+                <span className="text-xs font-bold text-amber-300">BALL!</span>
+              )}
+              {local.inBush && local.bushRevealTimer <= 0 && local.alive && (
+                <span className="text-xs font-bold text-emerald-400">HIDDEN</span>
+              )}
               {local.inLava && local.alive && (
                 <span className="text-xs font-bold text-red-400">LAVA!</span>
+              )}
+              {local.rootedTimer > 0 && local.alive && (
+                <span className="text-xs font-bold text-emerald-400">ROOTED</span>
+              )}
+              {local.stealthTimer > 0 && local.alive && (
+                <span className="text-xs font-bold text-purple-300">STEALTH</span>
+              )}
+              {local.iceBlockTimer > 0 && local.alive && (
+                <span className="text-xs font-bold text-cyan-300">ICE BLOCK</span>
               )}
             </div>
           )}
 
-          {/* 3 Tactile Ability Cooldown Tiles */}
+          {/* Ability Cooldown Tiles */}
           <div className="flex items-center gap-2.5">
             <AbilityTile
-              label={isFelhound ? 'Pass Ball' : 'Fireball'}
+              label={passMode ? 'Pass Ball' : 'Fireball'}
               hotkey="LMB"
               cd={local.fireballCd}
               maxCd={local.fireballMaxCd}
-              disabled={isFelhound && !localHoldsBall}
+              disabled={passMode && !localHoldsBall}
               active={localHoldsBall && local.fireballCd <= 0.02}
-              accent={isFelhound ? '#facc15' : '#f97316'}
+              accent={passMode ? '#facc15' : '#f97316'}
               icon={<Flame className="w-4 h-4" />}
             />
             <AbilityTile
@@ -264,6 +348,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               hotkey="SPACE"
               cd={local.dashCd}
               maxCd={local.dashMaxCd}
+              disabled={!isFelhound && (local.rootedTimer > 0 || local.iceBlockTimer > 0)}
               active={local.dashTimer > 0}
               accent="#fbbf24"
               icon={<Wind className="w-4 h-4" />}
@@ -273,10 +358,27 @@ export const GameHud: React.FC<GameHudProps> = ({
               hotkey="RMB / E"
               cd={local.shieldCd}
               maxCd={local.shieldMaxCd}
+              disabled={!isFelhound && local.iceBlockTimer > 0}
               active={local.shieldTimer > 0}
               accent="#38bdf8"
               icon={<Shield className="w-4 h-4" />}
             />
+            {!isFelhound && hud.skillsEnabled && local.skill && (() => {
+              const sDef = getSkillDef(local.skill);
+              if (!sDef) return null;
+              const isSkillActive = local.stealthTimer > 0 || local.iceBlockTimer > 0;
+              return (
+                <AbilityTile
+                  label={sDef.shortLabel}
+                  hotkey="Q / R"
+                  cd={local.skillCd}
+                  maxCd={local.skillMaxCd}
+                  active={isSkillActive}
+                  accent={sDef.accent}
+                  icon={SKILL_ICON[local.skill]}
+                />
+              );
+            })()}
           </div>
         </div>
       )}

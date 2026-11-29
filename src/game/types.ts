@@ -19,9 +19,39 @@ export interface UpgradeDefinition {
 
 export type GameMode = 'warlock' | 'felhound';
 
+export type BaseRoundModifier =
+  | 'meteor_shower'
+  | 'sudden_death'
+  | 'lava_balls'
+  | 'felhound_arena'
+  | 'bushes';
+
+export type ToggleableModifier = BaseRoundModifier | 'mayhem';
+
+export type RoundModifier = 'none' | ToggleableModifier;
+
+export type SkillKey = 'stealth' | 'ice_block' | 'root_orb' | 'blink';
+
+export interface SkillDefinition {
+  key: SkillKey;
+  name: string;
+  shortLabel: string;
+  cooldown: number;
+  summary: string;
+  accent: string;
+}
+
+export interface MatchOptions {
+  modifiersEnabled: boolean;
+  modifierChance: number; // 0..100 (default 15)
+  enabledModifiers: Record<ToggleableModifier, boolean>;
+  skillsEnabled: boolean;
+}
+
 export type GamePhase =
   | 'TITLE'
   | 'LOBBY'
+  | 'SKILL_SELECT'
   | 'PLAYING'
   | 'FELHOUND'
   | 'SHOP'
@@ -35,6 +65,7 @@ export interface PlayerInput {
   fire: boolean;
   dash: boolean;
   shield: boolean;
+  skill: boolean;
 }
 
 export interface PlayerState {
@@ -73,6 +104,18 @@ export interface PlayerState {
   shieldMaxCd: number;
   shieldTimer: number;
   shieldMaxDuration: number;
+  // Chosen match-locked Warlock Skill
+  skill: SkillKey | null;
+  skillLocked: boolean;
+  skillCd: number;
+  skillMaxCd: number;
+  stealthTimer: number;
+  iceBlockTimer: number;
+  rootedTimer: number;
+  // Bush stealth & custom model
+  inBush: boolean;
+  bushRevealTimer: number;
+  avatarUrl?: string;
   // Combat feel & attribution
   invulnTimer: number;
   hitFlashTimer: number;
@@ -91,6 +134,7 @@ export interface PlayerState {
 export interface Projectile {
   id: number;
   ownerId: string;
+  kind: 'fireball' | 'root_orb';
   color: string;
   x: number;
   y: number;
@@ -102,10 +146,63 @@ export interface Projectile {
   age: number;
   maxAge: number;
   reflectedCount: number;
-  supercharged: boolean; // True when dash-reflected or max-shield reflected
+  supercharged: boolean; // True when dash-reflected, max-shield reflected, or lava-ball boosted
   hasSplash: boolean; // Lv 3 Fireball Size splash explosion
   hasHoming: boolean; // Lv 3 Fireball Speed slight homing
+  lavaBoosted: boolean; // Passed through a Lava Ball modifier orb
   trail: Array<{ x: number; y: number; r: number }>;
+}
+
+export interface MeteorStrike {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  maxTimer: number;
+}
+
+export interface LavaPatch {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface LavaBallEntity {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  age: number;
+  maxAge: number;
+}
+
+export interface RootZone {
+  id: number;
+  ownerId: string;
+  color: string;
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface BushSegment {
+  id: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  state: 'intact' | 'burning' | 'regrowing' | 'destroyed';
+  stateTimer: number;
+  maxTimer: number;
+  burnedBy: string | null;
 }
 
 export interface FelhoundEntity {
@@ -121,6 +218,10 @@ export interface FelhoundEntity {
   targetPlayerId: string | null;
   chompTimer: number;
   stridePhase: number;
+  angerLevel: number;
+  confusedTimer: number;
+  rootedSlowTimer: number;
+  iceRamCd: number;
 }
 
 export interface HotPotatoBall {
@@ -185,6 +286,7 @@ export interface LobbyMember {
   color: string;
   slotIndex: number;
   connected: boolean;
+  avatarUrl?: string;
 }
 
 export interface RoundSummary {
@@ -218,7 +320,12 @@ export type SoundCue =
   | 'bump'
   | 'buy'
   | 'roundWin'
-  | 'felhoundStart';
+  | 'felhoundStart'
+  | 'meteor'
+  | 'blink'
+  | 'iceBlock'
+  | 'stealth'
+  | 'rootSnare';
 
 export interface NetworkSnapshot {
   tick: number;
@@ -226,6 +333,11 @@ export interface NetworkSnapshot {
   phase: GamePhase;
   roundNumber: number;
   targetKills: number;
+  modifiersEnabled: boolean;
+  skillsEnabled: boolean;
+  activeModifiers: RoundModifier[];
+  mayhemTriggered: boolean;
+  skillSelectTimer: number;
   arenaRadius: number;
   arenaMaxRadius: number;
   roundTimer: number;
@@ -267,6 +379,15 @@ export interface NetworkSnapshot {
     shieldMaxCd: number;
     shieldTimer: number;
     shieldMaxDuration: number;
+    skill: SkillKey | null;
+    skillLocked: boolean;
+    skillCd: number;
+    skillMaxCd: number;
+    stealthTimer: number;
+    iceBlockTimer: number;
+    rootedTimer: number;
+    inBush: boolean;
+    bushRevealTimer: number;
     invulnTimer: number;
     hitFlashTimer: number;
     castRecoilTimer: number;
@@ -276,6 +397,7 @@ export interface NetworkSnapshot {
   projectiles: Array<{
     id: number;
     ownerId: string;
+    kind: 'fireball' | 'root_orb';
     color: string;
     x: number;
     y: number;
@@ -284,11 +406,19 @@ export interface NetworkSnapshot {
     radius: number;
     baseRadius: number;
     speed: number;
+    age: number;
+    maxAge: number;
     reflectedCount: number;
     supercharged: boolean;
     hasSplash: boolean;
     hasHoming: boolean;
+    lavaBoosted: boolean;
   }>;
+  meteors: MeteorStrike[];
+  lavaPatches: LavaPatch[];
+  lavaBalls: LavaBallEntity[];
+  rootZones: RootZone[];
+  bushes: BushSegment[];
   felhound: FelhoundEntity | null;
   ball: {
     holderId: string | null;

@@ -1,6 +1,23 @@
-import { ARENA_INITIAL_RADIUS, FELHOUND_ARENA_RADIUS } from './constants';
+import { avatarSpriteCache } from './avatar';
+import {
+  ARENA_INITIAL_RADIUS,
+  BUSH_PROXIMITY_REVEAL,
+  FELHOUND_ARENA_RADIUS,
+  ICE_BLOCK_DURATION,
+  STEALTH_DURATION,
+} from './constants';
 import { WarlockEngine } from './engine';
-import { FelhoundEntity, HotPotatoBall, PlayerState, Projectile } from './types';
+import {
+  BushSegment,
+  FelhoundEntity,
+  HotPotatoBall,
+  LavaBallEntity,
+  LavaPatch,
+  MeteorStrike,
+  PlayerState,
+  Projectile,
+  RootZone,
+} from './types';
 
 const BASALT_FLOOR_SRC = `${import.meta.env.BASE_URL}src/assets/images/basalt_arena_floor_1795950261072.jpg`;
 
@@ -78,8 +95,29 @@ export class WarlockRenderer {
     // 2. Arena Stone Platform
     this.drawArenaPlatform(ctx, engine, timeSec, isFelhound);
 
-    // 3. Stalker Sightline from Felhound to Ball/Holder
-    if (isFelhound && engine.felhound && engine.ball) {
+    // 2b. Ground hazards: Meteor Lava Patches & Snare Root Zones
+    for (const patch of engine.lavaPatches) {
+      this.drawLavaPatch(ctx, patch, timeSec);
+    }
+    for (const rz of engine.rootZones) {
+      this.drawRootZone(ctx, rz, timeSec);
+    }
+
+    // 2c. Telegraphed Meteor Strike Zones (ground markers)
+    for (const m of engine.meteors) {
+      this.drawMeteorTelegraph(ctx, m, timeSec);
+    }
+
+    // 2d. Burning & regrowing bush bases (underneath players)
+    for (const b of engine.bushes) {
+      if (b.state === 'burning' || b.state === 'regrowing') {
+        this.drawBushUnderlay(ctx, b, timeSec);
+      }
+    }
+
+    // 3. Stalker Sightline from Felhound to Ball/Holder (both Felhound mode & Felhound Hunt modifier!)
+    const hasFelhoundEntity = Boolean(engine.felhound && engine.ball);
+    if (hasFelhoundEntity && engine.felhound && engine.ball) {
       this.drawFelhoundSightline(ctx, engine.felhound, engine.ball, timeSec);
     }
 
@@ -95,8 +133,23 @@ export class WarlockRenderer {
       ctx.restore();
     }
 
-    // 5. Player Afterimages
+    const localViewer = engine.players.find((p) => p.id === localPlayerId) ?? null;
+
+    // 5. Player Afterimages (hidden if stealthed or bush-concealed to non-local viewer)
     for (const p of engine.players) {
+      if (p.id !== localPlayerId) {
+        if (p.stealthTimer > 0) continue;
+        if (
+          p.inBush &&
+          p.bushRevealTimer <= 0 &&
+          p.hitFlashTimer <= 0 &&
+          (!localViewer ||
+            !localViewer.alive ||
+            Math.hypot(p.x - localViewer.x, p.y - localViewer.y) > BUSH_PROXIMITY_REVEAL)
+        ) {
+          continue;
+        }
+      }
       for (const img of p.afterimages) {
         ctx.save();
         ctx.beginPath();
@@ -109,24 +162,52 @@ export class WarlockRenderer {
     }
 
     // 6. Warlocks (stay Warlocks in both Combat and Hungry Hungry Felhound!)
+    const hasFelhoundMod = engine.hasModifier('felhound_arena');
     for (const p of engine.players) {
       if (!p.alive) continue;
       const isLocal = p.id === localPlayerId;
-      const holdsBall = isFelhound && engine.ball?.holderId === p.id;
-      this.drawWarlock(ctx, p, isLocal, isFelhound, holdsBall, timeSec);
+      const holdsBall = Boolean(engine.ball && engine.ball.holderId === p.id);
+      const viewerDist =
+        localViewer && localViewer.alive
+          ? Math.hypot(p.x - localViewer.x, p.y - localViewer.y)
+          : Infinity;
+      this.drawWarlock(ctx, p, isLocal, isFelhound, hasFelhoundMod, holdsBall, viewerDist, timeSec);
+    }
+
+    // 6b. Intact Rectangular Bush canopies drawn over hiding players (more translucent if local viewer is inside)
+    for (const b of engine.bushes) {
+      if (b.state === 'intact') {
+        const localInside = Boolean(
+          localViewer &&
+            localViewer.alive &&
+            Math.abs(localViewer.x - b.x) <= b.width * 0.5 + localViewer.radius * 0.45 &&
+            Math.abs(localViewer.y - b.y) <= b.height * 0.5 + localViewer.radius * 0.45
+        );
+        this.drawBushCanopy(ctx, b, timeSec, localInside);
+      }
     }
 
     // 7. Giant Chasing Felhound NPC & Hot Potato Ball
-    if (isFelhound && engine.felhound) {
+    if (engine.felhound) {
       this.drawFelhoundBeast(ctx, engine.felhound, timeSec);
     }
-    if (isFelhound && engine.ball) {
+    if (engine.ball) {
       this.drawHotPotatoBall(ctx, engine.ball, timeSec);
     }
 
-    // 8. Fireball Projectiles
+    // 7b. Rolling Lava Balls (modifier hazard)
+    for (const lb of engine.lavaBalls) {
+      this.drawLavaBall(ctx, lb, timeSec);
+    }
+
+    // 8. Fireball & Root Orb Projectiles
     for (const proj of engine.projectiles) {
       this.drawProjectile(ctx, proj, timeSec);
+    }
+
+    // 8b. Falling Meteor Sky Rocks (drawn above players/projectiles)
+    for (const m of engine.meteors) {
+      this.drawFallingMeteorRock(ctx, m, timeSec);
     }
 
     // 9. Particles
@@ -385,14 +466,155 @@ export class WarlockRenderer {
     ctx.restore();
   }
 
+  private drawBushUnderlay(ctx: CanvasRenderingContext2D, b: BushSegment, t: number): void {
+    const hw = b.width * 0.5;
+    const hh = b.height * 0.5;
+
+    ctx.save();
+    ctx.translate(b.x, b.y);
+
+    if (b.state === 'burning') {
+      const pulse = 1 + Math.sin(t * 18 + b.id) * 0.04;
+      ctx.save();
+      ctx.scale(pulse, pulse);
+
+      // Fiery rectangular glow
+      ctx.beginPath();
+      ctx.roundRect(-hw - 5, -hh - 5, b.width + 10, b.height + 10, 10);
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.36)';
+      ctx.fill();
+
+      // Charred rectangular hedge bed
+      ctx.beginPath();
+      ctx.roundRect(-hw + 2, -hh + 2, b.width - 4, b.height - 4, 8);
+      ctx.fillStyle = 'rgba(46, 20, 14, 0.78)';
+      ctx.fill();
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Inner flickering flame core
+      ctx.beginPath();
+      ctx.roundRect(-hw + 10, -hh + 10, b.width - 20, b.height - 20, 6);
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.35)';
+      ctx.fill();
+      ctx.restore();
+    } else if (b.state === 'regrowing') {
+      const progress = 1 - Math.max(0, Math.min(1, b.stateTimer / Math.max(0.1, b.maxTimer)));
+
+      // Scorched rectangular soil footprint
+      ctx.beginPath();
+      ctx.roundRect(-hw + 3, -hh + 3, b.width - 6, b.height - 6, 8);
+      ctx.fillStyle = 'rgba(18, 24, 19, 0.48)';
+      ctx.fill();
+
+      // Regrowing rectangular hedge sprouts expanding outward
+      const sw = Math.max(16, (b.width - 8) * (0.3 + progress * 0.7));
+      const sh = Math.max(16, (b.height - 8) * (0.3 + progress * 0.7));
+      ctx.beginPath();
+      ctx.roundRect(-sw * 0.5, -sh * 0.5, sw, sh, 7);
+      ctx.fillStyle = 'rgba(34, 197, 94, 0.34)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.6)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+  }
+
+  private drawBushCanopy(
+    ctx: CanvasRenderingContext2D,
+    b: BushSegment,
+    t: number,
+    localInside: boolean
+  ): void {
+    const hw = b.width * 0.5;
+    const hh = b.height * 0.5;
+    const swayX = Math.sin(t * 2.0 + b.id * 1.1) * 1.1;
+    const swayY = Math.cos(t * 1.7 + b.id * 0.8) * 0.9;
+
+    ctx.save();
+    ctx.translate(b.x + swayX, b.y + swayY);
+
+    // Rectangular ground shadow
+    ctx.beginPath();
+    ctx.roundRect(-hw + 1, -hh + 5, b.width, b.height, 10);
+    ctx.fillStyle = 'rgba(4, 12, 8, 0.38)';
+    ctx.fill();
+
+    // Lush rectangular hedge body (slightly more see-through when local warlock is inside)
+    ctx.globalAlpha = localInside ? 0.62 : 0.9;
+    const baseGrad = ctx.createLinearGradient(-hw, -hh, hw, hh);
+    baseGrad.addColorStop(0, '#16a34a');
+    baseGrad.addColorStop(0.5, '#15803d');
+    baseGrad.addColorStop(1, '#064e3b');
+    ctx.fillStyle = baseGrad;
+    ctx.beginPath();
+    ctx.roundRect(-hw, -hh, b.width, b.height, 9);
+    ctx.fill();
+
+    // Layered inner rectangular foliage ridges for crisp hedge depth
+    ctx.beginPath();
+    ctx.roundRect(-hw + 8, -hh + 8, b.width - 16, b.height - 16, 6);
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.42)';
+    ctx.fill();
+
+    // Subtle organic leaf texture tufts distributed evenly inside the rectangle
+    const cols = b.width >= b.height ? 3 : 2;
+    const rows = b.height >= b.width ? 3 : 2;
+    const cellW = (b.width - 20) / cols;
+    const cellH = (b.height - 20) / rows;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const lx = -hw + 10 + cellW * (c + 0.5);
+        const ly = -hh + 10 + cellH * (r + 0.5);
+        ctx.beginPath();
+        ctx.roundRect(lx - cellW * 0.38, ly - cellH * 0.36, cellW * 0.76, cellH * 0.72, 5);
+        ctx.fillStyle =
+          (r + c + b.id) % 2 === 0 ? 'rgba(74, 222, 128, 0.24)' : 'rgba(6, 78, 59, 0.32)';
+        ctx.fill();
+      }
+    }
+
+    // Crisp hedge rim highlight
+    ctx.beginPath();
+    ctx.roundRect(-hw + 1, -hh + 1, b.width - 2, b.height - 2, 9);
+    ctx.strokeStyle = localInside ? 'rgba(134, 239, 172, 0.7)' : 'rgba(134, 239, 172, 0.42)';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   private drawWarlock(
     ctx: CanvasRenderingContext2D,
     p: PlayerState,
     isLocal: boolean,
     isFelhound: boolean,
+    hasFelhoundMod: boolean,
     holdsBall: boolean,
+    viewerDist: number,
     t: number
   ): void {
+    // Stealth: completely hidden from opponents unless briefly revealed by taking damage
+    const isStealthed = p.stealthTimer > 0;
+    if (isStealthed && !isLocal) {
+      if (p.hitFlashTimer <= 0) return;
+    }
+
+    // Bush concealment: hidden from enemies unless revealed by casting, taking damage, or proximity
+    const isBushConcealed =
+      p.inBush &&
+      p.bushRevealTimer <= 0 &&
+      p.hitFlashTimer <= 0 &&
+      viewerDist > BUSH_PROXIMITY_REVEAL;
+    if (isBushConcealed && !isLocal) {
+      return;
+    }
+
     const speed = Math.hypot(p.vx, p.vy);
     const stretch = p.dashTimer > 0 ? 1.22 : 1 + Math.min(0.1, speed / 3200);
     const squash = 1 / Math.sqrt(stretch);
@@ -400,9 +622,15 @@ export class WarlockRenderer {
     ctx.save();
     ctx.translate(p.x, p.y);
 
-    if (p.invulnTimer > 0 && Math.floor(t * 16) % 2 === 0) {
-      ctx.globalAlpha = 0.62;
+    let baseAlpha = 1;
+    if (isStealthed) {
+      baseAlpha = isLocal ? 0.42 : 0.28;
+    } else if (p.inBush && isLocal && p.bushRevealTimer <= 0) {
+      baseAlpha = 0.65;
+    } else if (p.invulnTimer > 0 && Math.floor(t * 16) % 2 === 0) {
+      baseAlpha = 0.62;
     }
+    ctx.globalAlpha = baseAlpha;
 
     // Drop shadow
     ctx.beginPath();
@@ -421,44 +649,83 @@ export class WarlockRenderer {
     } else if (isLocal) {
       ctx.beginPath();
       ctx.arc(0, 0, p.radius + 6, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(254, 240, 138, 0.5)';
+      ctx.strokeStyle = p.inBush ? 'rgba(74, 222, 128, 0.7)' : 'rgba(254, 240, 138, 0.5)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
 
-    // Body
-    ctx.save();
-    const moveAngle = p.dashTimer > 0 ? Math.atan2(p.vy, p.vx) : p.aimAngle;
-    ctx.rotate(moveAngle);
-    ctx.scale(stretch, squash);
+    // Body: Custom uploaded image/GIF (always upright, cover-fit, with mandatory player color outline) OR default Warlock
+    const customDrawable = p.avatarUrl
+      ? avatarSpriteCache.getDrawable(p.avatarUrl, t * 1000)
+      : null;
 
-    ctx.beginPath();
-    ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
-    ctx.fillStyle = p.hitFlashTimer > 0 ? '#ffffff' : p.color;
-    ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#120d14';
-    ctx.stroke();
+    if (customDrawable) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius - 1.5, 0, Math.PI * 2);
+      ctx.clip();
 
-    ctx.beginPath();
-    ctx.arc(0, 0, p.radius - 4.5, 0, Math.PI * 2);
-    ctx.strokeStyle = p.accentColor;
-    ctx.globalAlpha *= 0.65;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    ctx.globalAlpha = p.invulnTimer > 0 && Math.floor(t * 16) % 2 === 0 ? 0.62 : 1;
+      // Cover-fit any aspect ratio cleanly inside the character circle
+      const srcW = Math.max(1, customDrawable.width || 1);
+      const srcH = Math.max(1, customDrawable.height || 1);
+      const diam = (p.radius - 1.5) * 2;
+      const scaleFit = Math.max(diam / srcW, diam / srcH);
+      const dw = srcW * scaleFit;
+      const dh = srcH * scaleFit;
+      ctx.drawImage(customDrawable.source, -dw * 0.5, -dh * 0.5, dw, dh);
 
-    ctx.beginPath();
-    ctx.arc(2, 0, p.radius * 0.62, 0, Math.PI * 2);
-    ctx.fillStyle = '#151019';
-    ctx.fill();
+      if (p.hitFlashTimer > 0) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.fillRect(-p.radius, -p.radius, p.radius * 2, p.radius * 2);
+      }
+      ctx.restore();
 
-    ctx.fillStyle = '#fef08a';
-    ctx.beginPath();
-    ctx.arc(7.5, -3.5, 2.2, 0, Math.PI * 2);
-    ctx.arc(7.5, 3.5, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
+      // Mandatory player color outline so player identity is unmistakable
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 0.5, 0, Math.PI * 2);
+      ctx.strokeStyle = '#0e0a10';
+      ctx.lineWidth = 5.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = p.hitFlashTimer > 0 ? '#ffffff' : p.color;
+      ctx.lineWidth = 3.4;
+      ctx.stroke();
+    } else {
+      ctx.save();
+      const moveAngle = p.dashTimer > 0 ? Math.atan2(p.vy, p.vx) : p.aimAngle;
+      ctx.rotate(moveAngle);
+      ctx.scale(stretch, squash);
+
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+      ctx.fillStyle = p.hitFlashTimer > 0 ? '#ffffff' : p.color;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#120d14';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius - 4.5, 0, Math.PI * 2);
+      ctx.strokeStyle = p.accentColor;
+      ctx.globalAlpha *= 0.65;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.globalAlpha = baseAlpha;
+
+      ctx.beginPath();
+      ctx.arc(2, 0, p.radius * 0.62, 0, Math.PI * 2);
+      ctx.fillStyle = '#151019';
+      ctx.fill();
+
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(7.5, -3.5, 2.2, 0, Math.PI * 2);
+      ctx.arc(7.5, 3.5, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
 
     // Staff
     ctx.save();
@@ -471,10 +738,11 @@ export class WarlockRenderer {
     ctx.lineTo(26 + recoilOffset, 6);
     ctx.stroke();
 
-    const readyGlow = isFelhound ? holdsBall && p.fireballCd <= 0 : p.fireballCd <= 0;
+    const passMode = isFelhound || hasFelhoundMod;
+    const readyGlow = passMode ? holdsBall && p.fireballCd <= 0 : p.fireballCd <= 0;
     ctx.beginPath();
     ctx.arc(27 + recoilOffset, 6, readyGlow ? 4.5 : 2.6, 0, Math.PI * 2);
-    ctx.fillStyle = readyGlow ? (isFelhound ? '#fde047' : '#fb923c') : '#713f12';
+    ctx.fillStyle = readyGlow ? (passMode ? '#fde047' : '#fb923c') : '#713f12';
     ctx.fill();
     if (readyGlow) {
       ctx.beginPath();
@@ -528,7 +796,81 @@ export class WarlockRenderer {
       ctx.restore();
     }
 
-    // Overhead HUD: Ball indicator in Felhound, HP bar + lives in Combat
+    // Shadow Veil local duration ring
+    if (isStealthed && isLocal) {
+      const ratio = Math.max(0, Math.min(1, p.stealthTimer / STEALTH_DURATION));
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+      ctx.strokeStyle = '#d8b4fe';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Glacial Aegis (Ice Block) Crystalline Prism Encasement
+    if (p.iceBlockTimer > 0) {
+      const ratio = Math.max(0, Math.min(1, p.iceBlockTimer / ICE_BLOCK_DURATION));
+      const prismR = p.radius + 14;
+      ctx.save();
+      ctx.globalAlpha = 0.96;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
+        const hx = Math.cos(a) * prismR;
+        const hy = Math.sin(a) * prismR;
+        if (i === 0) ctx.moveTo(hx, hy);
+        else ctx.lineTo(hx, hy);
+      }
+      ctx.closePath();
+      const iceGrad = ctx.createRadialGradient(-4, -5, 4, 0, 0, prismR);
+      iceGrad.addColorStop(0, 'rgba(224, 242, 254, 0.68)');
+      iceGrad.addColorStop(0.55, 'rgba(56, 189, 248, 0.44)');
+      iceGrad.addColorStop(1, 'rgba(14, 116, 144, 0.56)');
+      ctx.fillStyle = iceGrad;
+      ctx.fill();
+      ctx.strokeStyle = '#bae6fd';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-prismR * 0.5, -prismR * 0.45);
+      ctx.lineTo(prismR * 0.1, prismR * 0.15);
+      ctx.lineTo(prismR * 0.55, -prismR * 0.25);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, prismR + 4.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Rooted Snare Vines around feet
+    if (p.rootedTimer > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.95;
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 5, 0, Math.PI * 2);
+      ctx.stroke();
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + t * 1.6;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * (p.radius - 3), Math.sin(a) * (p.radius - 3));
+        ctx.lineTo(Math.cos(a + 0.35) * (p.radius + 9), Math.sin(a + 0.35) * (p.radius + 9));
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Overhead HUD: Ball indicator in Felhound (or Felhound Hunt), HP bar + lives in Combat
     if (isFelhound) {
       if (holdsBall) {
         ctx.font = '800 11px "JetBrains Mono", monospace';
@@ -549,7 +891,14 @@ export class WarlockRenderer {
       ctx.fillStyle = hpRatio > 0.45 ? '#22c55e' : hpRatio > 0.22 ? '#f59e0b' : '#ef4444';
       ctx.fillRect(-barW * 0.5, barY, barW * hpRatio, barH);
 
-      if (p.livesRemaining > 0) {
+      if (holdsBall) {
+        ctx.font = '800 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#09070a';
+        ctx.fillText('BALL', 1, barY - 5);
+        ctx.fillStyle = '#fde047';
+        ctx.fillText('BALL', 0, barY - 6);
+      } else if (p.livesRemaining > 0) {
         const pipSpacing = 9;
         const startX = -((p.livesRemaining - 1) * pipSpacing) * 0.5;
         for (let i = 0; i < p.livesRemaining; i++) {
@@ -686,13 +1035,49 @@ export class WarlockRenderer {
 
     ctx.restore();
 
+    // Status rings on Felhound: Root slow vines, Rage aura, or Confused ? marks
+    if (fel.rootedSlowTimer > 0) {
+      ctx.save();
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, fel.radius + 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (fel.angerLevel > 0.15) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(239, 68, 68, ${Math.min(0.95, 0.4 + fel.angerLevel * 0.2)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, fel.radius + 10 + Math.sin(t * 20) * 2.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (fel.confusedTimer > 0) {
+      ctx.save();
+      ctx.font = '800 16px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      const bob = Math.sin(t * 14) * 3;
+      ctx.fillStyle = '#09070a';
+      ctx.fillText('? ?', 1, -fel.radius - 23 + bob);
+      ctx.fillStyle = '#e9d5ff';
+      ctx.fillText('? ?', 0, -fel.radius - 24 + bob);
+      ctx.restore();
+    }
+
     // Overhead speed readout (Current / Base)
-    const label = `FELHOUND ${Math.round(fel.speed)} / ${Math.round(fel.baseSpeed)}`;
+    const statusPrefix =
+      fel.angerLevel > 0.25 ? 'ENRAGED ' : fel.rootedSlowTimer > 0 ? 'SLOWED ' : '';
+    const label = `${statusPrefix}FELHOUND ${Math.round(fel.speed)} / ${Math.round(fel.baseSpeed)}`;
     ctx.font = '700 10px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#09070a';
     ctx.fillText(label, 1, -fel.radius - 11);
-    ctx.fillStyle = rageRatio > 0.55 ? '#fda4af' : '#e879f9';
+    ctx.fillStyle = fel.angerLevel > 0.25 ? '#fca5a5' : rageRatio > 0.55 ? '#fda4af' : '#e879f9';
     ctx.fillText(label, 0, -fel.radius - 12);
 
     ctx.restore();
@@ -748,13 +1133,228 @@ export class WarlockRenderer {
     ctx.restore();
   }
 
+  private drawLavaPatch(ctx: CanvasRenderingContext2D, patch: LavaPatch, t: number): void {
+    const fade = Math.min(1, patch.life / 1.8);
+    const pulse = 1 + Math.sin(t * 7 + patch.id) * 0.04;
+    const r = patch.radius * pulse;
+
+    ctx.save();
+    ctx.translate(patch.x, patch.y);
+    ctx.globalAlpha = fade;
+
+    const grad = ctx.createRadialGradient(0, 0, r * 0.15, 0, 0, r);
+    grad.addColorStop(0, 'rgba(254, 240, 138, 0.92)');
+    grad.addColorStop(0.45, 'rgba(249, 115, 22, 0.88)');
+    grad.addColorStop(0.82, 'rgba(185, 28, 28, 0.82)');
+    grad.addColorStop(1, 'rgba(124, 45, 18, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Jagged scorched rim
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.88, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(251, 146, 60, 0.72)';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawRootZone(ctx: CanvasRenderingContext2D, rz: RootZone, t: number): void {
+    const fade = Math.min(1, rz.life / 0.55);
+    const ratio = Math.max(0, Math.min(1, rz.life / rz.maxLife));
+
+    ctx.save();
+    ctx.translate(rz.x, rz.y);
+    ctx.globalAlpha = fade;
+
+    const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, rz.radius);
+    grad.addColorStop(0, 'rgba(52, 211, 153, 0.34)');
+    grad.addColorStop(0.7, 'rgba(16, 185, 129, 0.22)');
+    grad.addColorStop(1, 'rgba(6, 78, 59, 0.06)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0, 0, rz.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotating thorny rune ring
+    ctx.save();
+    ctx.rotate(t * 0.9);
+    ctx.beginPath();
+    ctx.arc(0, 0, rz.radius, 0, Math.PI * 2);
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([8, 6]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Grasping briar spikes pointing inward
+    ctx.strokeStyle = 'rgba(110, 231, 183, 0.75)';
+    ctx.lineWidth = 1.8;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const ox = Math.cos(a) * rz.radius;
+      const oy = Math.sin(a) * rz.radius;
+      const ix = Math.cos(a + 0.22) * (rz.radius * 0.62);
+      const iy = Math.sin(a + 0.22) * (rz.radius * 0.62);
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ix, iy);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Duration progress arc
+    ctx.beginPath();
+    ctx.arc(0, 0, rz.radius + 3.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+    ctx.strokeStyle = 'rgba(167, 243, 208, 0.8)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawMeteorTelegraph(ctx: CanvasRenderingContext2D, m: MeteorStrike, t: number): void {
+    const progress = 1 - Math.max(0, Math.min(1, m.timer / m.maxTimer));
+    const pulse = 0.55 + Math.sin(t * 22) * 0.2;
+
+    ctx.save();
+    ctx.translate(m.x, m.y);
+
+    // Outer danger zone fill
+    ctx.beginPath();
+    ctx.arc(0, 0, m.radius, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(239, 68, 68, ${0.14 + progress * 0.24})`;
+    ctx.fill();
+    ctx.strokeStyle = `rgba(251, 146, 60, ${0.6 + pulse * 0.35})`;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Expanding inner fill showing exact impact timing
+    ctx.beginPath();
+    ctx.arc(0, 0, m.radius * progress, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(249, 115, 22, ${0.22 + progress * 0.35})`;
+    ctx.fill();
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Crosshair lines
+    ctx.strokeStyle = 'rgba(254, 240, 138, 0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-m.radius * 0.45, 0);
+    ctx.lineTo(m.radius * 0.45, 0);
+    ctx.moveTo(0, -m.radius * 0.45);
+    ctx.lineTo(0, m.radius * 0.45);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawFallingMeteorRock(ctx: CanvasRenderingContext2D, m: MeteorStrike, _t: number): void {
+    const remaining = Math.max(0, Math.min(1, m.timer / m.maxTimer));
+    // Descend steeply from upper-right sky onto (m.x, m.y)
+    const offsetX = remaining * 260;
+    const offsetY = -remaining * 420;
+    const rx = m.x + offsetX;
+    const ry = m.y + offsetY;
+    const rockR = Math.max(10, m.radius * 0.42) * (0.65 + (1 - remaining) * 0.45);
+
+    ctx.save();
+    // Blazing sky streak behind meteor
+    const trailGrad = ctx.createLinearGradient(rx, ry, rx + 70, ry - 110);
+    trailGrad.addColorStop(0, 'rgba(254, 240, 138, 0.9)');
+    trailGrad.addColorStop(0.45, 'rgba(249, 115, 22, 0.55)');
+    trailGrad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+    ctx.strokeStyle = trailGrad;
+    ctx.lineWidth = rockR * 1.45;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(rx, ry);
+    ctx.lineTo(rx + 68, ry - 108);
+    ctx.stroke();
+
+    // Molten rock core
+    ctx.translate(rx, ry);
+    ctx.beginPath();
+    ctx.arc(0, 0, rockR, 0, Math.PI * 2);
+    ctx.fillStyle = '#7c2d12';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#fb923c';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(-rockR * 0.18, rockR * 0.18, rockR * 0.52, 0, Math.PI * 2);
+    ctx.fillStyle = '#fef08a';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawLavaBall(ctx: CanvasRenderingContext2D, lb: LavaBallEntity, t: number): void {
+    const pulse = 1 + Math.sin(t * 11 + lb.id) * 0.06;
+    const r = lb.radius * pulse;
+
+    ctx.save();
+    ctx.translate(lb.x, lb.y);
+
+    // Outer molten corona
+    const aura = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.9);
+    aura.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
+    aura.addColorStop(0.45, 'rgba(249, 115, 22, 0.72)');
+    aura.addColorStop(0.8, 'rgba(220, 38, 38, 0.28)');
+    aura.addColorStop(1, 'rgba(220, 38, 38, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rolling basalt-magma sphere
+    ctx.rotate(t * 3.2 * (lb.id % 2 === 0 ? 1 : -1));
+    const core = ctx.createRadialGradient(-r * 0.2, -r * 0.2, 2, 0, 0, r);
+    core.addColorStop(0, '#fffbeb');
+    core.addColorStop(0.35, '#fde047');
+    core.addColorStop(0.72, '#ea580c');
+    core.addColorStop(1, '#991b1b');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = '#fef08a';
+    ctx.stroke();
+
+    // Glowing magma veins
+    ctx.strokeStyle = 'rgba(124, 45, 18, 0.55)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.62, 0.4, 2.3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.58, 3.5, 5.4);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   private drawProjectile(ctx: CanvasRenderingContext2D, proj: Projectile, t: number): void {
+    const isRootOrb = proj.kind === 'root_orb';
+
     for (let i = 0; i < proj.trail.length; i++) {
       const tr = proj.trail[i];
       const frac = (i + 1) / proj.trail.length;
       ctx.save();
-      ctx.globalAlpha = frac * (proj.supercharged ? 0.65 : 0.44);
-      ctx.fillStyle = proj.supercharged ? '#fef08a' : '#f97316';
+      ctx.globalAlpha = frac * (proj.supercharged ? 0.68 : 0.46);
+      ctx.fillStyle = isRootOrb
+        ? '#34d399'
+        : proj.lavaBoosted
+          ? '#facc15'
+          : proj.supercharged
+            ? '#fef08a'
+            : '#f97316';
       ctx.beginPath();
       ctx.arc(tr.x, tr.y, tr.r * (0.35 + frac * 0.65), 0, Math.PI * 2);
       ctx.fill();
@@ -767,8 +1367,55 @@ export class WarlockRenderer {
     ctx.save();
     ctx.translate(proj.x, proj.y);
 
-    const aura = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * (proj.supercharged ? 2.6 : 2.0));
-    if (proj.supercharged) {
+    if (isRootOrb) {
+      const aura = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 2.4);
+      aura.addColorStop(0, 'rgba(209, 250, 229, 0.95)');
+      aura.addColorStop(0.45, 'rgba(52, 211, 153, 0.72)');
+      aura.addColorStop(1, 'rgba(16, 185, 129, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(t * 6);
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 4, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(110, 231, 183, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#10b981';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#d1fae5';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.48, 0, Math.PI * 2);
+      ctx.fillStyle = '#ecfdf5';
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    const aura = ctx.createRadialGradient(
+      0,
+      0,
+      r * 0.2,
+      0,
+      0,
+      r * (proj.lavaBoosted ? 3.0 : proj.supercharged ? 2.6 : 2.0)
+    );
+    if (proj.lavaBoosted) {
+      aura.addColorStop(0, 'rgba(255, 255, 255, 1)');
+      aura.addColorStop(0.32, 'rgba(253, 224, 71, 0.92)');
+      aura.addColorStop(0.62, 'rgba(234, 88, 12, 0.62)');
+      aura.addColorStop(1, 'rgba(220, 38, 38, 0)');
+    } else if (proj.supercharged) {
       aura.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
       aura.addColorStop(0.35, 'rgba(254, 240, 138, 0.82)');
       aura.addColorStop(0.65, 'rgba(251, 146, 60, 0.45)');
@@ -780,14 +1427,31 @@ export class WarlockRenderer {
     }
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(0, 0, r * (proj.supercharged ? 2.6 : 2.0), 0, Math.PI * 2);
+    ctx.arc(0, 0, r * (proj.lavaBoosted ? 3.0 : proj.supercharged ? 2.6 : 2.0), 0, Math.PI * 2);
     ctx.fill();
 
-    if (proj.hasSplash) {
+    if (proj.hasSplash || proj.lavaBoosted) {
+      const fusePct = proj.hasSplash
+        ? Math.max(0, Math.min(1, proj.age / Math.max(0.1, proj.maxAge)))
+        : 0;
+      if (proj.hasSplash && fusePct > 0.45) {
+        const warnAlpha = ((fusePct - 0.45) / 0.55) * 0.45;
+        const blastR = Math.max(88, r * 2.9);
+        ctx.beginPath();
+        ctx.arc(0, 0, blastR * (0.45 + fusePct * 0.55), 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(251, 146, 60, ${warnAlpha.toFixed(2)})`;
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([6, 6]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       ctx.beginPath();
-      ctx.arc(0, 0, r + 4.5, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(251, 146, 60, 0.65)';
-      ctx.lineWidth = 2;
+      ctx.arc(0, 0, r + 4.5 + fusePct * 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle =
+        proj.lavaBoosted || fusePct > 0.72
+          ? 'rgba(254, 240, 138, 0.92)'
+          : 'rgba(251, 146, 60, 0.68)';
+      ctx.lineWidth = proj.lavaBoosted || fusePct > 0.72 ? 2.8 : 2;
       ctx.setLineDash([5, 5]);
       ctx.stroke();
       ctx.setLineDash([]);
@@ -795,7 +1459,7 @@ export class WarlockRenderer {
 
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fillStyle = proj.supercharged ? '#fde047' : '#f97316';
+    ctx.fillStyle = proj.lavaBoosted ? '#fef08a' : proj.supercharged ? '#fde047' : '#f97316';
     ctx.fill();
     ctx.lineWidth = proj.supercharged ? 2.8 : 2;
     ctx.strokeStyle = proj.supercharged ? '#ffffff' : proj.hasHoming ? '#fef08a' : proj.color;

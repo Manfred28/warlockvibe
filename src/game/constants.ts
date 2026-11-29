@@ -1,4 +1,15 @@
-import { PlayerState, UpgradeDefinition, UpgradeKey, UpgradeLevels } from './types';
+import {
+  BaseRoundModifier,
+  MatchOptions,
+  PlayerState,
+  RoundModifier,
+  SkillDefinition,
+  SkillKey,
+  ToggleableModifier,
+  UpgradeDefinition,
+  UpgradeKey,
+  UpgradeLevels,
+} from './types';
 
 export const FIXED_DT = 1 / 60;
 export const MAX_PLAYERS = 4;
@@ -44,9 +55,167 @@ export const DASH_INVULN_MAX_DURATION = 0.5;
 // Combat & Lava (Lava is significantly deadlier!)
 export const LAVA_DPS = 68;
 export const LAVA_TICK_SOUND_INTERVAL = 0.26;
-export const LAST_HIT_CREDIT_WINDOW = 6.0;
+export const LAST_HIT_CREDIT_WINDOW = 8.0;
 export const ROUND_BASE_GOLD = 3;
 export const KILL_GOLD_REWARD = 1;
+
+// Random Round Modifiers (OFF by default; 15% chance by default when enabled)
+export const DEFAULT_MODIFIER_CHANCE = 15; // Percentage 0..100
+export const MODIFIER_TRIGGER_CHANCE = 0.15;
+export const SUDDEN_DEATH_SHRINK_DURATION = 16; // Rapid lava close-in
+export const SUDDEN_DEATH_MIN_RADIUS = Math.round(ARENA_INITIAL_RADIUS * 0.3); // Down to 30% of map (~131px)
+export const METEOR_TELEGRAPH_TIME = 1.35;
+export const LAVA_PATCH_DURATION = 12.0;
+export const LAVA_BALL_CONTACT_DPS = 54;
+export const LAVA_BALL_PUSH_FORCE = 680;
+export const LAVA_BALL_BOOST_SIZE_MULT = 1.45;
+export const LAVA_BALL_BOOST_DMG_MULT = 1.35;
+export const LAVA_BALL_BOOST_KB_MULT = 1.35;
+
+// Bushes Modifier Constants
+export const BUSH_BURN_DURATION = 2.4;
+export const BUSH_BURN_DPS = 18; // Slight burn damage to players inside burning bushes
+export const BUSH_REGROW_DURATION = 7.5;
+export const BUSH_REVEAL_ON_CAST = 0.45;
+export const BUSH_PROXIMITY_REVEAL = 54;
+
+// Felhound-in-Warlock Modifier Skill Interactions
+export const FELHOUND_CONFUSE_DURATION = 1.0; // Stealth briefly confuses hound for 1s
+export const FELHOUND_ROOT_SLOW_MULT = 0.72; // Root slightly slows the Felhound
+export const FELHOUND_ICE_RAM_CD = 0.28; // Escalating ice-block rams into lava
+export const FELHOUND_ICE_BASE_KB = 420;
+
+export const BASE_ROUND_MODIFIERS: BaseRoundModifier[] = [
+  'meteor_shower',
+  'sudden_death',
+  'lava_balls',
+  'felhound_arena',
+  'bushes',
+];
+
+export const ALL_TOGGLEABLE_MODIFIERS: ToggleableModifier[] = [
+  ...BASE_ROUND_MODIFIERS,
+  'mayhem',
+];
+
+export function createDefaultEnabledModifiers(): Record<ToggleableModifier, boolean> {
+  return {
+    meteor_shower: true,
+    sudden_death: true,
+    lava_balls: true,
+    felhound_arena: true,
+    bushes: true,
+    mayhem: true,
+  };
+}
+
+export function createDefaultMatchOptions(): MatchOptions {
+  return {
+    modifiersEnabled: false,
+    modifierChance: DEFAULT_MODIFIER_CHANCE,
+    enabledModifiers: createDefaultEnabledModifiers(),
+    skillsEnabled: false,
+  };
+}
+
+export const MODIFIER_META: Record<
+  RoundModifier,
+  { name: string; shortLabel: string; description: string; color: string }
+> = {
+  none: {
+    name: 'Standard Round',
+    shortLabel: '',
+    description: '',
+    color: '#fbbf24',
+  },
+  meteor_shower: {
+    name: 'Meteor Shower',
+    shortLabel: 'METEOR SHOWER',
+    description: 'Telegraphed meteors rain down, dealing heavy damage & knockback and leaving lava patches.',
+    color: '#fb923c',
+  },
+  sudden_death: {
+    name: 'Sudden Death',
+    shortLabel: 'SUDDEN DEATH',
+    description: 'Lava closes in rapidly all the way down to 30% of the arena.',
+    color: '#f87171',
+  },
+  lava_balls: {
+    name: 'Lava Balls',
+    shortLabel: 'LAVA BALLS',
+    description: 'Molten spheres cross the arena—pushing players and supercharging fireballs shot through them.',
+    color: '#facc15',
+  },
+  felhound_arena: {
+    name: 'Felhound Hunt',
+    shortLabel: 'FELHOUND HUNT',
+    description: 'Fireball replaced with Pass Ball while the Felhound stalks you across the shrinking lava arena.',
+    color: '#e879f9',
+  },
+  bushes: {
+    name: 'Shadow Bushes',
+    shortLabel: 'BUSHES',
+    description: 'Outer vertical & inner horizontal bushes conceal warlocks. Fireballs briefly burn them; lava destroys them.',
+    color: '#4ade80',
+  },
+  mayhem: {
+    name: 'Mayhem',
+    shortLabel: 'MAYHEM',
+    description: 'Two random modifiers trigger at the exact same time!',
+    color: '#f472b6',
+  },
+};
+
+// Warlock Skills (Picked at match start, locked for the match, >=10s cooldowns)
+export const SKILL_SELECT_DURATION = 20;
+export const STEALTH_DURATION = 3.2;
+export const ICE_BLOCK_DURATION = 1.75; // Longer than Reflect Shield; reflects while frozen in place
+export const ROOT_ORB_SPEED = 520;
+export const ROOT_ORB_MAX_AGE = 0.58; // ~300px limited range
+export const ROOT_ORB_RADIUS = 10;
+export const ROOT_ZONE_RADIUS = 56;
+export const ROOT_ZONE_DURATION = 3.0;
+export const BLINK_MAX_RANGE = 245;
+
+export const SKILL_DEFS: SkillDefinition[] = [
+  {
+    key: 'stealth',
+    name: 'Shadow Veil',
+    shortLabel: 'Stealth',
+    cooldown: 14.0,
+    summary: 'Turn invisible to enemies for 3.2s to reposition or ambush. Casting a fireball breaks stealth.',
+    accent: '#c084fc',
+  },
+  {
+    key: 'ice_block',
+    name: 'Glacial Aegis',
+    shortLabel: 'Ice Block',
+    cooldown: 15.0,
+    summary: 'Freeze in place for 1.75s—immune to lava and hazards while reflecting all incoming projectiles.',
+    accent: '#67e8f9',
+  },
+  {
+    key: 'root_orb',
+    name: 'Snare Orb',
+    shortLabel: 'Root Orb',
+    cooldown: 11.5,
+    summary: 'Fire a short-range orb that erupts into a small 3s root zone on hit or expiration, locking foes in place.',
+    accent: '#34d399',
+  },
+  {
+    key: 'blink',
+    name: 'Arcane Blink',
+    shortLabel: 'Blink',
+    cooldown: 11.0,
+    summary: 'Instantly teleport up to 245px toward your cursor, clearing knockback momentum and breaking roots.',
+    accent: '#a78bfa',
+  },
+];
+
+export function getSkillDef(key: SkillKey | null): SkillDefinition | null {
+  if (!key) return null;
+  return SKILL_DEFS.find((s) => s.key === key) ?? null;
+}
 
 // Fireball Base & Max-Level Perks
 export const FIREBALL_BASE_RADIUS = 13;
@@ -55,11 +224,13 @@ export const FIREBALL_MAX_AGE = 3.0;
 export const FIREBALL_BASE_DAMAGE = 16;
 export const FIREBALL_BASE_KNOCKBACK = 490;
 export const FIREBALL_SPLASH_RADIUS_MULT = 2.9;
-export const FIREBALL_SPLASH_MIN_RADIUS = 84;
+export const FIREBALL_SPLASH_MIN_RADIUS = 88;
 export const FIREBALL_SPLASH_DMG_RATIO = 0.58;
 export const FIREBALL_SPLASH_KB_RATIO = 0.54;
+export const FIREBALL_SPLASH_AUTO_RANGE = 470; // Auto-detonates after traveling this far
+export const FIREBALL_SPLASH_MAX_FUSE = 1.05; // Max flight seconds before auto-detonation
 export const FIREBALL_HOMING_TURN_RATE = 0.65; // Very slight forward-cone homing (rad/s)
-export const FIREBALL_DOUBLE_CAST_DELAY = 0.145; // Slight delay before second cast at Lv 3 Haste
+export const FIREBALL_DOUBLE_CAST_DELAY = 0.17; // Slight delay before second cast at Lv 3 Haste
 
 // Max-Level Reflect Bonus & Safe Ping-Pong Caps
 export const SHIELD_MAX_LV_SPEED_BONUS = 260;
@@ -70,7 +241,7 @@ export const REFLECT_MAX_RADIUS = 40;
 // Upgrade Level Curves (Index 0 = Base, 1 = Lv1, 2 = Lv2, 3 = Lv3)
 export const FIREBALL_RADIUS_BY_LEVEL = [13, 18.5, 25, 33] as const;
 export const FIREBALL_SPEED_BY_LEVEL = [445, 515, 590, 670] as const;
-export const FIREBALL_CD_BY_LEVEL = [1.45, 1.20, 0.98, 0.78] as const;
+export const FIREBALL_CD_BY_LEVEL = [1.5, 1.32, 1.16, 1.02] as const;
 export const MAX_HP_BY_LEVEL = [100, 125, 155, 200] as const;
 export const EXTRA_LIVES_BY_LEVEL = [0, 0, 0, 1] as const;
 export const EXTRA_LIFE_REVIVE_HP_RATIO = [0, 0, 0, 0.5] as const;
@@ -87,9 +258,9 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
     key: 'fireballSize',
     name: 'Fireball Size',
     shortLabel: 'Size',
-    description: 'Larger orbs deal heavier damage & overpower smaller shots; max level explodes with splash damage.',
+    description: 'Larger orbs deal heavier damage & overpower smaller shots; max level auto-detonates in a fiery splash blast.',
     prices: [1, 3, 5],
-    levelLabels: ['13r · 16 dmg', '18.5r · 21 dmg', '25r · 26 dmg', '33r · 31 dmg · Splash'],
+    levelLabels: ['13r · 16 dmg', '18.5r · 21 dmg', '25r · 26 dmg', '33r · 31 dmg · Auto-Splash'],
   },
   {
     key: 'fireballSpeed',
@@ -105,7 +276,7 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
     shortLabel: 'Cast CD',
     description: 'Shorter cooldown between casts; max level double-casts a second fireball after a slight delay.',
     prices: [1, 3, 5],
-    levelLabels: ['1.45s', '1.20s', '0.98s', '0.78s · Double Cast'],
+    levelLabels: ['1.50s', '1.32s', '1.16s', '1.02s · Double Cast'],
   },
   {
     key: 'extraLife',

@@ -3,13 +3,29 @@ import { GameHud, HudState } from './components/GameHud';
 import { LobbyOverlay } from './components/LobbyOverlay';
 import { MatchOverModal, PauseModal } from './components/MatchOverModal';
 import { ShopOverlay } from './components/ShopOverlay';
+import { SkillSelectOverlay } from './components/SkillSelectOverlay';
 import { TitleScreen } from './components/TitleScreen';
-import { ARENA_INITIAL_RADIUS, BOT_NAMES, FIXED_DT, PLAYER_PALETTES } from './game/constants';
+import { loadSavedAvatar, saveCustomAvatar } from './game/avatar';
+import {
+  ARENA_INITIAL_RADIUS,
+  BOT_NAMES,
+  createDefaultMatchOptions,
+  FIXED_DT,
+  PLAYER_PALETTES,
+} from './game/constants';
 import { WarlockEngine } from './game/engine';
 import { LobbySyncPayload, P2PNetworkManager } from './game/network';
 import { WarlockRenderer } from './game/renderer';
 import { sound } from './game/sound';
-import { GameMode, GamePhase, LobbyMember, PlayerInput, UpgradeKey } from './game/types';
+import {
+  GameMode,
+  GamePhase,
+  LobbyMember,
+  MatchOptions,
+  PlayerInput,
+  SkillKey,
+  UpgradeKey,
+} from './game/types';
 
 export default function App() {
   const [phase, setPhase] = useState<GamePhase>('TITLE');
@@ -24,6 +40,8 @@ export default function App() {
   const [lobbyMembers, setLobbyMembers] = useState<LobbyMember[]>([]);
   const [gameMode, setGameMode] = useState<GameMode>('warlock');
   const [targetKills, setTargetKills] = useState(10);
+  const [matchOptions, setMatchOptions] = useState<MatchOptions>(() => createDefaultMatchOptions());
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => loadSavedAvatar());
 
   // Throttled HUD & Shop snapshot for React overlays
   const [hud, setHud] = useState<HudState | null>(null);
@@ -34,26 +52,37 @@ export default function App() {
   const rendererRef = useRef<WarlockRenderer>(new WarlockRenderer());
   const netRef = useRef<P2PNetworkManager | null>(null);
   const localPlayerIdRef = useRef<string>('solo-player');
+  const avatarUrlRef = useRef<string | null>(avatarUrl);
   const isSoloRef = useRef<boolean>(true);
   const isHostRef = useRef<boolean>(true);
   const phaseRef = useRef<GamePhase>('TITLE');
   const lastSoloMembersRef = useRef<LobbyMember[]>([]);
   const lastTargetKillsRef = useRef<number>(10);
   const lastGameModeRef = useRef<GameMode>('warlock');
+  const lastMatchOptionsRef = useRef<MatchOptions>(createDefaultMatchOptions());
 
   // Input refs
   const heldKeysRef = useRef<Set<string>>(new Set());
   const mouseScreenRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const mouseLeftHeldRef = useRef<boolean>(false);
-  const actionBufferRef = useRef<{ fire: number; dash: number; shield: number }>({
+  const actionBufferRef = useRef<{ fire: number; dash: number; shield: number; skill: number }>({
     fire: 0,
     dash: 0,
     shield: 0,
+    skill: 0,
   });
 
   const syncPhase = useCallback((next: GamePhase) => {
     phaseRef.current = next;
     setPhase(next);
+  }, []);
+
+  const handleChangeAvatar = useCallback((nextUrl: string | null) => {
+    avatarUrlRef.current = nextUrl;
+    setAvatarUrl(nextUrl);
+    saveCustomAvatar(nextUrl);
+    netRef.current?.setLocalAvatar(nextUrl);
+    engineRef.current.setPlayerAvatar(localPlayerIdRef.current, nextUrl);
   }, []);
 
   const refreshHudFromEngine = useCallback(() => {
@@ -66,6 +95,9 @@ export default function App() {
       phase: engine.phase,
       roundNumber: engine.roundNumber,
       targetKills: engine.targetKills,
+      activeModifiers: [...engine.activeModifiers],
+      mayhemTriggered: engine.mayhemTriggered,
+      skillsEnabled: engine.skillsEnabled,
       arenaPercent: pct,
       felhoundSpeed: engine.felhound ? Math.round(engine.felhound.speed) : 0,
       felhoundBaseSpeed: engine.felhound ? Math.round(engine.felhound.baseSpeed) : 0,
@@ -80,7 +112,7 @@ export default function App() {
     if (engine.phase !== phaseRef.current && phaseRef.current !== 'TITLE' && phaseRef.current !== 'LOBBY') {
       syncPhase(engine.phase);
     }
-    if (engine.phase === 'SHOP') {
+    if (engine.phase === 'SHOP' || engine.phase === 'SKILL_SELECT') {
       setShopTick((t) => t + 1);
     }
   }, [syncPhase]);
@@ -92,26 +124,40 @@ export default function App() {
         setLobbyMembers(payload.members);
         setGameMode(payload.gameMode ?? 'warlock');
         setTargetKills(payload.targetKills);
+        setMatchOptions(payload.matchOptions ?? createDefaultMatchOptions());
       },
       onMatchStart: (payload: LobbySyncPayload) => {
         const engine = engineRef.current;
         const mode = payload.gameMode ?? 'warlock';
+        const options: MatchOptions = payload.matchOptions ?? createDefaultMatchOptions();
         isSoloRef.current = false;
         setIsSoloMode(false);
         setPaused(false);
         setGameMode(mode);
+        setMatchOptions(options);
         lastSoloMembersRef.current = payload.members;
         lastTargetKillsRef.current = payload.targetKills;
         lastGameModeRef.current = mode;
+        lastMatchOptionsRef.current = options;
 
         if (net.isHost) {
           engine.isRemoteClient = false;
-          engine.initMatch(payload.members, payload.targetKills, 2, mode);
+          engine.initMatch(payload.members, payload.targetKills, 2, mode, options);
         } else {
           engine.isRemoteClient = true;
-          engine.initMatch(payload.members, payload.targetKills, 0, mode);
+          engine.initMatch(payload.members, payload.targetKills, 0, mode, options);
         }
-        syncPhase(mode === 'felhound' ? 'FELHOUND' : 'PLAYING');
+        // Apply any cached custom peer avatars (transferred over the chunked avatar channel)
+        for (const m of payload.members) {
+          const cached = net.getAvatar(m.id);
+          if (cached) {
+            engine.setPlayerAvatar(m.id, cached);
+          }
+        }
+        if (avatarUrlRef.current) {
+          engine.setPlayerAvatar(localPlayerIdRef.current, avatarUrlRef.current);
+        }
+        syncPhase(engine.phase);
         refreshHudFromEngine();
       },
       onSnapshot: (snap) => {
@@ -134,6 +180,12 @@ export default function App() {
       onShopReady: (peerId, ready) => {
         engineRef.current.setShopReady(peerId, ready);
       },
+      onSkillSelect: (peerId, skill) => {
+        engineRef.current.selectSkill(peerId, skill);
+      },
+      onAvatarUpdate: (playerId, url) => {
+        engineRef.current.setPlayerAvatar(playerId, url);
+      },
       onStatusChange: (status) => {
         setLobbyStatus(status);
       },
@@ -147,7 +199,7 @@ export default function App() {
 
   // Quick Solo vs 3 Bots (supports both Warlock Arena & standalone Hungry Hungry Felhound!)
   const handleQuickBotMatch = useCallback(
-    (playerName: string, mode: GameMode, scoreGoal: number) => {
+    (playerName: string, mode: GameMode, scoreGoal: number, options: MatchOptions) => {
       sound.unlock();
       netRef.current?.disconnect();
       isSoloRef.current = true;
@@ -157,6 +209,7 @@ export default function App() {
       setPaused(false);
       setGameMode(mode);
       setTargetKills(scoreGoal);
+      setMatchOptions(options);
       localPlayerIdRef.current = 'solo-human';
 
       const members: LobbyMember[] = [
@@ -168,6 +221,7 @@ export default function App() {
           color: PLAYER_PALETTES[0].color,
           slotIndex: 0,
           connected: true,
+          avatarUrl: avatarUrlRef.current ?? undefined,
         },
         ...BOT_NAMES.slice(0, 3).map((botName, i) => ({
           id: `bot-${i + 1}`,
@@ -183,18 +237,26 @@ export default function App() {
       lastSoloMembersRef.current = members;
       lastTargetKillsRef.current = scoreGoal;
       lastGameModeRef.current = mode;
+      lastMatchOptionsRef.current = options;
 
       const engine = engineRef.current;
       engine.isRemoteClient = false;
-      engine.initMatch(members, scoreGoal, 0, mode);
-      syncPhase(mode === 'felhound' ? 'FELHOUND' : 'PLAYING');
+      engine.initMatch(members, scoreGoal, 0, mode, options);
+      syncPhase(engine.phase);
       refreshHudFromEngine();
     },
     [refreshHudFromEngine, syncPhase]
   );
 
   const handleCreateLobby = useCallback(
-    (playerName: string, name: string, password: string, mode: GameMode, scoreGoal: number) => {
+    (
+      playerName: string,
+      name: string,
+      password: string,
+      mode: GameMode,
+      scoreGoal: number,
+      options: MatchOptions
+    ) => {
       sound.unlock();
       const net = netRef.current;
       if (!net) return;
@@ -205,6 +267,7 @@ export default function App() {
       setLobbyName(name);
       setGameMode(mode);
       setTargetKills(scoreGoal);
+      setMatchOptions(options);
       localPlayerIdRef.current = net.localId;
 
       net.connect({
@@ -214,6 +277,8 @@ export default function App() {
         password,
         gameMode: mode,
         targetKills: scoreGoal,
+        matchOptions: options,
+        avatarUrl: avatarUrlRef.current,
       });
       syncPhase('LOBBY');
     },
@@ -239,6 +304,7 @@ export default function App() {
         password,
         gameMode: 'warlock',
         targetKills: 10,
+        avatarUrl: avatarUrlRef.current,
       });
       syncPhase('LOBBY');
     },
@@ -254,19 +320,39 @@ export default function App() {
 
   const handlePlayAgain = useCallback(() => {
     sound.unlock();
-    const members = lastSoloMembersRef.current;
+    const members = lastSoloMembersRef.current.map((m) =>
+      m.id === 'solo-human' ? { ...m, avatarUrl: avatarUrlRef.current ?? undefined } : m
+    );
     const scoreGoal = lastTargetKillsRef.current;
     const mode = lastGameModeRef.current;
+    const options = lastMatchOptionsRef.current;
     if (isSoloRef.current) {
       const engine = engineRef.current;
       engine.isRemoteClient = false;
-      engine.initMatch(members, scoreGoal, 0, mode);
-      syncPhase(mode === 'felhound' ? 'FELHOUND' : 'PLAYING');
+      engine.initMatch(members, scoreGoal, 0, mode, options);
+      syncPhase(engine.phase);
       refreshHudFromEngine();
     } else if (netRef.current?.isHost) {
       netRef.current.startMatch();
     }
   }, [refreshHudFromEngine, syncPhase]);
+
+  const handleSelectSkill = useCallback(
+    (skill: SkillKey) => {
+      sound.unlock();
+      const engine = engineRef.current;
+      if (!engine.isRemoteClient) {
+        if (engine.selectSkill(localPlayerIdRef.current, skill)) {
+          sound.play('buy');
+          refreshHudFromEngine();
+        }
+      } else {
+        netRef.current?.sendSkillSelect(skill);
+        sound.play('buy');
+      }
+    },
+    [refreshHudFromEngine]
+  );
 
   const handleBuyUpgrade = useCallback(
     (key: UpgradeKey) => {
@@ -357,9 +443,11 @@ export default function App() {
         const now = performance.now();
         if (code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight') {
           actionBufferRef.current.dash = now + 110;
-        } else if (code === 'KeyE' || code === 'KeyQ') {
+        } else if (code === 'KeyE') {
           actionBufferRef.current.shield = now + 110;
-        } else if (code === 'KeyJ' || code === 'KeyF') {
+        } else if (code === 'KeyQ' || code === 'KeyR' || code === 'KeyF') {
+          actionBufferRef.current.skill = now + 110;
+        } else if (code === 'KeyJ') {
           actionBufferRef.current.fire = now + 110;
         }
       }
@@ -387,7 +475,11 @@ export default function App() {
   // Isolated 60Hz fixed-timestep simulation + requestAnimationFrame render loop
   useEffect(() => {
     const isCanvasActive =
-      phase === 'PLAYING' || phase === 'FELHOUND' || phase === 'SHOP' || phase === 'MATCH_OVER';
+      phase === 'SKILL_SELECT' ||
+      phase === 'PLAYING' ||
+      phase === 'FELHOUND' ||
+      phase === 'SHOP' ||
+      phase === 'MATCH_OVER';
     if (!isCanvasActive) return;
 
     const canvas = canvasRef.current;
@@ -465,9 +557,11 @@ export default function App() {
       const fire = mouseLeftHeldRef.current || now <= actionBufferRef.current.fire;
       const dash = now <= actionBufferRef.current.dash;
       const shield = now <= actionBufferRef.current.shield;
+      const skill = now <= actionBufferRef.current.skill;
 
       if (dash) actionBufferRef.current.dash = 0;
       if (shield) actionBufferRef.current.shield = 0;
+      if (skill) actionBufferRef.current.skill = 0;
       if (!mouseLeftHeldRef.current && fire) actionBufferRef.current.fire = 0;
 
       return {
@@ -478,6 +572,7 @@ export default function App() {
         fire,
         dash,
         shield,
+        skill,
       };
     };
 
@@ -540,6 +635,8 @@ export default function App() {
     return (
       <TitleScreen
         muted={muted}
+        avatarUrl={avatarUrl}
+        onChangeAvatar={handleChangeAvatar}
         onToggleMute={handleToggleMute}
         onQuickBotMatch={handleQuickBotMatch}
         onCreateLobby={handleCreateLobby}
@@ -555,10 +652,15 @@ export default function App() {
         isHost={isHost}
         statusText={lobbyStatus}
         members={lobbyMembers}
+        localPlayerId={localPlayerIdRef.current}
         gameMode={gameMode}
         targetKills={targetKills}
+        matchOptions={matchOptions}
+        avatarUrl={avatarUrl}
+        onChangeAvatar={handleChangeAvatar}
         onChangeGameMode={(m) => netRef.current?.setGameMode(m)}
         onChangeTargetKills={(kills) => netRef.current?.setTargetKills(kills)}
+        onChangeMatchOptions={(opts) => netRef.current?.setMatchOptions(opts)}
         onAddBot={() => netRef.current?.addBot()}
         onRemoveBot={(id) => netRef.current?.removeBot(id)}
         onStartMatch={() => netRef.current?.startMatch()}
@@ -573,6 +675,15 @@ export default function App() {
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0e0b0f]">
       <canvas ref={canvasRef} className="block w-full h-full cursor-crosshair" />
+
+      {phase === 'SKILL_SELECT' && (
+        <SkillSelectOverlay
+          skillSelectTimer={engine.skillSelectTimer}
+          players={engine.players}
+          localPlayerId={localPlayerIdRef.current}
+          onSelectSkill={handleSelectSkill}
+        />
+      )}
 
       {hud && (phase === 'PLAYING' || phase === 'FELHOUND') && (
         <GameHud

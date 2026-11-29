@@ -121,6 +121,32 @@ class SoundManager {
         this.playTone(ctx, t, 'sawtooth', 220, 330, 0.16, 0.12);
         this.playTone(ctx, t + 0.14, 'sawtooth', 294, 440, 0.22, 0.13);
         break;
+
+      case 'meteor':
+        this.playTone(ctx, t, 'sawtooth', 120, 34, 0.38, 0.26);
+        this.playNoiseBurst(ctx, t, 0.32, 720, 110, 0.24);
+        break;
+
+      case 'blink':
+        this.playTone(ctx, t, 'sine', 620, 1480, 0.11, 0.14);
+        this.playTone(ctx, t + 0.04, 'triangle', 1240, 420, 0.12, 0.1);
+        break;
+
+      case 'iceBlock':
+        this.playTone(ctx, t, 'triangle', 1120, 1760, 0.16, 0.14);
+        this.playTone(ctx, t + 0.03, 'sine', 840, 1320, 0.22, 0.12);
+        this.playNoiseBurst(ctx, t, 0.12, 3600, 1400, 0.09);
+        break;
+
+      case 'stealth':
+        this.playNoiseBurst(ctx, t, 0.2, 1600, 420, 0.1);
+        this.playTone(ctx, t, 'sine', 420, 210, 0.22, 0.09);
+        break;
+
+      case 'rootSnare':
+        this.playTone(ctx, t, 'triangle', 260, 520, 0.15, 0.14);
+        this.playTone(ctx, t + 0.05, 'sawtooth', 195, 130, 0.2, 0.11);
+        break;
     }
   }
 

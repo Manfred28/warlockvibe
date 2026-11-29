@@ -1,17 +1,28 @@
 import React from 'react';
-import { Bot, Play, Plus, Trash2, ArrowLeft } from 'lucide-react';
-import { MAX_PLAYERS } from '../game/constants';
-import { GameMode, LobbyMember } from '../game/types';
+import { ArrowLeft, Bot, Play, Plus, Trash2 } from 'lucide-react';
+import {
+  ALL_TOGGLEABLE_MODIFIERS,
+  MAX_PLAYERS,
+  MODIFIER_META,
+  PLAYER_PALETTES,
+} from '../game/constants';
+import { GameMode, LobbyMember, MatchOptions, ToggleableModifier } from '../game/types';
+import { AvatarPicker } from './AvatarPicker';
 
 interface LobbyOverlayProps {
   lobbyName: string;
   isHost: boolean;
   statusText: string;
   members: LobbyMember[];
+  localPlayerId: string;
   gameMode: GameMode;
   targetKills: number;
+  matchOptions: MatchOptions;
+  avatarUrl: string | null;
+  onChangeAvatar: (nextUrl: string | null) => void;
   onChangeGameMode: (mode: GameMode) => void;
   onChangeTargetKills: (kills: number) => void;
+  onChangeMatchOptions: (opts: Partial<MatchOptions>) => void;
   onAddBot: () => void;
   onRemoveBot: (id: string) => void;
   onStartMatch: () => void;
@@ -23,10 +34,15 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   isHost,
   statusText,
   members,
+  localPlayerId,
   gameMode,
   targetKills,
+  matchOptions,
+  avatarUrl,
+  onChangeAvatar,
   onChangeGameMode,
   onChangeTargetKills,
+  onChangeMatchOptions,
   onAddBot,
   onRemoveBot,
   onStartMatch,
@@ -36,10 +52,28 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   const isFelhound = gameMode === 'felhound';
   const presets = isFelhound ? [2, 3, 5, 7] : [5, 10, 15, 20];
 
+  const localMember = members.find((m) => m.id === localPlayerId);
+  const localColor = localMember?.color ?? PLAYER_PALETTES[0].color;
+  const localAccent =
+    PLAYER_PALETTES[(localMember?.slotIndex ?? 0) % PLAYER_PALETTES.length].accent;
+
+  const toggleSingleModifier = (mod: ToggleableModifier) => {
+    onChangeMatchOptions({
+      enabledModifiers: {
+        ...matchOptions.enabledModifiers,
+        [mod]: !matchOptions.enabledModifiers[mod],
+      },
+    });
+  };
+
+  const activeModifierList = ALL_TOGGLEABLE_MODIFIERS.filter(
+    (m) => matchOptions.enabledModifiers[m]
+  );
+
   return (
-    <div className="w-full h-full bg-[#0e0b0f] flex items-center justify-center p-6 select-none">
-      <div className="w-full max-w-[700px] bg-[#161119] border border-[#3a2a24] rounded-lg p-7">
-        <div className="flex items-start justify-between gap-4 border-b border-[#2c2120] pb-5">
+    <div className="w-full h-full bg-[#0e0b0f] overflow-y-auto flex items-center justify-center p-6 select-none">
+      <div className="w-full max-w-[740px] bg-[#161119] border border-[#3a2a24] rounded-lg p-6 my-auto">
+        <div className="flex items-start justify-between gap-4 border-b border-[#2c2120] pb-4">
           <div>
             <h1 className="font-display text-2xl font-bold text-[#f5efe6] tracking-wide">
               Lobby: {lobbyName}
@@ -61,7 +95,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
         </div>
 
         {/* Game Mode Selector */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#2c2120]">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#2c2120]">
           <span className="text-xs text-[#a89b90]">Game Mode</span>
           {isHost ? (
             <div className="flex items-center gap-1 p-1 bg-[#100d13] border border-[#2d2321] rounded-md">
@@ -95,15 +129,144 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
           )}
         </div>
 
-        {/* Connected Roster */}
-        <div className="mt-4 space-y-2.5">
+        {/* Warlock Arena Rule Toggles (Modifiers, Chance, Per-Modifier Toggles & Skills) */}
+        {!isFelhound && (
+          <div className="mt-3.5 pb-3.5 border-b border-[#2c2120] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-[#a89b90]">Arena Rules</span>
+              {isHost ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeMatchOptions({ modifiersEnabled: !matchOptions.modifiersEnabled })
+                    }
+                    className={`px-3 py-1.5 text-xs font-semibold rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                      matchOptions.modifiersEnabled
+                        ? 'bg-orange-600/25 border-orange-500/70 text-amber-200'
+                        : 'bg-[#100d13] border-[#2d2321] text-[#8f8278] hover:text-white'
+                    }`}
+                  >
+                    Random Modifiers ({matchOptions.modifierChance}%):{' '}
+                    {matchOptions.modifiersEnabled ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeMatchOptions({ skillsEnabled: !matchOptions.skillsEnabled })
+                    }
+                    className={`px-3 py-1.5 text-xs font-semibold rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                      matchOptions.skillsEnabled
+                        ? 'bg-purple-600/25 border-purple-400/70 text-purple-200'
+                        : 'bg-[#100d13] border-[#2d2321] text-[#8f8278] hover:text-white'
+                    }`}
+                  >
+                    Warlock Skills: {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3 text-xs font-mono-num">
+                  <span className={matchOptions.modifiersEnabled ? 'text-amber-300' : 'text-[#786d65]'}>
+                    Modifiers:{' '}
+                    {matchOptions.modifiersEnabled ? `ON (${matchOptions.modifierChance}%)` : 'OFF'}
+                  </span>
+                  <span className="text-[#564b46]">·</span>
+                  <span className={matchOptions.skillsEnabled ? 'text-purple-300' : 'text-[#786d65]'}>
+                    Skills: {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {matchOptions.modifiersEnabled && (
+              <div className="bg-[#100d13] border border-[#2d2321] rounded-md p-3 space-y-2.5">
+                {isHost ? (
+                  <>
+                    <div className="flex items-center justify-between gap-3">
+                      <label htmlFor="lobby-mod-chance" className="text-xs text-[#a89b90]">
+                        Modifier Chance per Round
+                      </label>
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          id="lobby-mod-chance"
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={matchOptions.modifierChance}
+                          onChange={(e) =>
+                            onChangeMatchOptions({ modifierChance: Number(e.target.value) })
+                          }
+                          className="w-28 accent-orange-500 cursor-pointer"
+                        />
+                        <span className="font-mono-num text-xs font-bold text-amber-300 w-9 text-right">
+                          {matchOptions.modifierChance}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                      {ALL_TOGGLEABLE_MODIFIERS.map((mod) => {
+                        const enabled = matchOptions.enabledModifiers[mod];
+                        const meta = MODIFIER_META[mod];
+                        return (
+                          <button
+                            key={mod}
+                            type="button"
+                            onClick={() => toggleSingleModifier(mod)}
+                            title={meta.description}
+                            className={`px-2.5 py-1.5 text-[11px] font-semibold rounded border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              enabled
+                                ? 'bg-[#1c1620] text-[#f5efe6]'
+                                : 'bg-[#0b090d] border-[#261d1c] text-[#6d625b] hover:text-[#a89b90]'
+                            }`}
+                            style={{
+                              borderColor: enabled ? `${meta.color}88` : undefined,
+                            }}
+                          >
+                            <span className="truncate">{meta.name}</span>
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: enabled ? meta.color : '#3a2f2d' }}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[11px] text-[#b2a69c]">
+                    <span className="text-[#8f8278]">Active Pool ({matchOptions.modifierChance}%): </span>
+                    {activeModifierList.length > 0
+                      ? activeModifierList.map((m) => MODIFIER_META[m].name).join(' · ')
+                      : 'None enabled'}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Local Player Custom Avatar Picker & Live Preview */}
+        <div className="mt-4">
+          <AvatarPicker
+            avatarUrl={avatarUrl}
+            outlineColor={localColor}
+            accentColor={localAccent}
+            onChangeAvatar={onChangeAvatar}
+            compact
+          />
+        </div>
+
+        {/* Connected Roster (displays each player's custom avatar with their mandatory color outline) */}
+        <div className="mt-3.5 space-y-2">
           {Array.from({ length: MAX_PLAYERS }).map((_, idx) => {
             const member = members[idx];
             if (!member) {
               return (
                 <div
                   key={`empty-${idx}`}
-                  className="flex items-center justify-between px-4 py-3 bg-[#100d13] border border-dashed border-[#2c2224] rounded-md text-xs text-[#786d65]"
+                  className="flex items-center justify-between px-4 py-2.5 bg-[#100d13] border border-dashed border-[#2c2224] rounded-md text-xs text-[#786d65]"
                 >
                   <span>Slot {idx + 1} · Open for peer</span>
                   {isHost && (
@@ -123,13 +286,26 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
             return (
               <div
                 key={member.id}
-                className="flex items-center justify-between px-4 py-3 bg-[#1c1620] border border-[#342725] rounded-md"
+                className="flex items-center justify-between px-4 py-2.5 bg-[#1c1620] border border-[#342725] rounded-md"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <span
-                    className="w-3 h-3 rounded-sm shrink-0"
-                    style={{ backgroundColor: member.color }}
-                  />
+                  <div
+                    className="w-7 h-7 rounded-full overflow-hidden shrink-0 flex items-center justify-center"
+                    style={{
+                      border: `2.5px solid ${member.color}`,
+                      backgroundColor: member.avatarUrl ? '#120e16' : member.color,
+                    }}
+                  >
+                    {member.avatarUrl ? (
+                      <img
+                        src={member.avatarUrl}
+                        alt={member.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="w-3.5 h-3.5 rounded-full bg-[#151019]" />
+                    )}
+                  </div>
                   <span className="text-sm font-semibold text-[#f5efe6] truncate">
                     {member.name}
                   </span>
@@ -153,7 +329,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
         </div>
 
         {/* Host Match Settings */}
-        <div className="mt-6 pt-5 border-t border-[#2c2120] flex flex-wrap items-center justify-between gap-4">
+        <div className="mt-5 pt-4 border-t border-[#2c2120] flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <span className="text-xs text-[#a89b90]">
               {isFelhound ? 'Rounds to Win' : 'Target Kills'}

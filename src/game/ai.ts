@@ -1,13 +1,18 @@
 import {
   BALL_THROW_SPEED,
+  BUSH_PROXIMITY_REVEAL,
   FIREBALL_SPEED_BY_LEVEL,
   getUpgradePrice,
   UPGRADE_DEFS,
 } from './constants';
 import {
+  BushSegment,
   FelhoundEntity,
   GamePhase,
   HotPotatoBall,
+  LavaBallEntity,
+  LavaPatch,
+  MeteorStrike,
   PlayerInput,
   PlayerState,
   Projectile,
@@ -52,7 +57,12 @@ export class BotController {
     ball: HotPotatoBall | null,
     arenaRadius: number,
     phase: GamePhase,
-    dt: number
+    dt: number,
+    meteors: MeteorStrike[] = [],
+    lavaPatches: LavaPatch[] = [],
+    lavaBalls: LavaBallEntity[] = [],
+    bushes: BushSegment[] = [],
+    hasFelhoundModifier = false
   ): PlayerInput {
     const mem = this.getMem(bot.id);
     mem.strafeTimer -= dt;
@@ -62,8 +72,21 @@ export class BotController {
     }
     mem.shootDelay = Math.max(0, mem.shootDelay - dt);
 
-    if (phase === 'FELHOUND') {
-      return this.computeFelhoundInput(bot, players, felhound, ball, arenaRadius, mem, dt);
+    if (phase === 'FELHOUND' || (phase === 'PLAYING' && hasFelhoundModifier)) {
+      return this.computeFelhoundInput(
+        bot,
+        players,
+        felhound,
+        ball,
+        arenaRadius,
+        mem,
+        dt,
+        phase === 'PLAYING',
+        meteors,
+        lavaPatches,
+        lavaBalls,
+        bushes
+      );
     }
 
     const distFromCenter = Math.hypot(bot.x, bot.y);
@@ -76,13 +99,23 @@ export class BotController {
     let fire = false;
     let dash = false;
     let shield = false;
+    let skill = false;
 
-    // 1. Find nearest living opponent
+    // 1. Find nearest living visible opponent (respect enemy Stealth and Bush concealment!)
     let target: PlayerState | null = null;
     let bestTargetDist = Infinity;
     for (const p of players) {
       if (p.id === bot.id || !p.alive) continue;
+      if (p.stealthTimer > 0 && p.hitFlashTimer <= 0) continue;
       const d = Math.hypot(p.x - bot.x, p.y - bot.y);
+      if (
+        p.inBush &&
+        p.bushRevealTimer <= 0 &&
+        p.hitFlashTimer <= 0 &&
+        d > BUSH_PROXIMITY_REVEAL
+      ) {
+        continue;
+      }
       if (d < bestTargetDist) {
         bestTargetDist = d;
         target = p;
@@ -199,13 +232,89 @@ export class BotController {
       aimY = 0;
     }
 
+    // 6. Dodge modifier hazards (meteors, lava patches, lava balls, burning bushes)
+    let inDangerMeteor = false;
+    for (const m of meteors) {
+      const dx = bot.x - m.x;
+      const dy = bot.y - m.y;
+      const d = Math.hypot(dx, dy);
+      if (d < m.radius + bot.radius + 24) {
+        inDangerMeteor = m.timer < 0.48;
+        const len = d || 1;
+        moveX += (dx / len) * 2.1;
+        moveY += (dy / len) * 2.1;
+      }
+    }
+    for (const lp of lavaPatches) {
+      const dx = bot.x - lp.x;
+      const dy = bot.y - lp.y;
+      const d = Math.hypot(dx, dy);
+      if (d < lp.radius + bot.radius + 14) {
+        const len = d || 1;
+        moveX += (dx / len) * 1.6;
+        moveY += (dy / len) * 1.6;
+      }
+    }
+    for (const lb of lavaBalls) {
+      const dx = bot.x - lb.x;
+      const dy = bot.y - lb.y;
+      const d = Math.hypot(dx, dy);
+      if (d < lb.radius + bot.radius + 45) {
+        const len = d || 1;
+        moveX += (dx / len) * 1.9;
+        moveY += (dy / len) * 1.9;
+      }
+    }
+    for (const b of bushes) {
+      if (b.state !== 'burning') continue;
+      const dx = bot.x - b.x;
+      const dy = bot.y - b.y;
+      if (
+        Math.abs(dx) < b.width * 0.5 + bot.radius + 12 &&
+        Math.abs(dy) < b.height * 0.5 + bot.radius + 12
+      ) {
+        const len = Math.hypot(dx, dy) || 1;
+        moveX += (dx / len) * 1.4;
+        moveY += (dy / len) * 1.4;
+      }
+    }
+
+    // 7. Smart Warlock Skill usage when off cooldown
+    if (bot.skill && bot.skillCd <= 0) {
+      if (bot.skill === 'blink') {
+        if (distFromCenter > arenaRadius + 2 || bot.rootedTimer > 0 || inDangerMeteor) {
+          skill = true;
+          aimX = 0;
+          aimY = 0;
+        }
+      } else if (bot.skill === 'ice_block') {
+        if (
+          inDangerMeteor ||
+          (imminentThreat && bot.shieldCd > 0.2 && imminentTime < 0.26)
+        ) {
+          skill = true;
+        }
+      } else if (bot.skill === 'stealth') {
+        if (target && (bot.hp < bot.maxHp * 0.65 || bestTargetDist > 210) && Math.random() < 0.03) {
+          skill = true;
+          fire = false;
+        }
+      } else if (bot.skill === 'root_orb') {
+        if (target && bestTargetDist < 290 && Math.random() < 0.04) {
+          skill = true;
+          aimX = target.x + target.vx * 0.22;
+          aimY = target.y + target.vy * 0.22;
+        }
+      }
+    }
+
     const mLen = Math.hypot(moveX, moveY);
     if (mLen > 0.01) {
       moveX /= mLen;
       moveY /= mLen;
     }
 
-    return { moveX, moveY, aimX, aimY, fire, dash, shield };
+    return { moveX, moveY, aimX, aimY, fire, dash, shield, skill };
   }
 
   private computeFelhoundInput(
@@ -215,7 +324,12 @@ export class BotController {
     ball: HotPotatoBall | null,
     arenaRadius: number,
     mem: BotMemory,
-    dt: number
+    dt: number,
+    isWarlockArena: boolean,
+    meteors: MeteorStrike[] = [],
+    lavaPatches: LavaPatch[] = [],
+    lavaBalls: LavaBallEntity[] = [],
+    bushes: BushSegment[] = []
   ): PlayerInput {
     let moveX = 0;
     let moveY = 0;
@@ -224,6 +338,7 @@ export class BotController {
     let fire = false;
     let dash = false;
     let shield = false;
+    let skill = false;
 
     const aliveRivals = players.filter((p) => p.id !== bot.id && p.alive);
     const holdingBall = ball?.holderId === bot.id;
@@ -234,11 +349,21 @@ export class BotController {
       mem.ballHoldTimer = 0;
     }
 
-    // Nearest rival to pass to (or stay away from)
+    // Nearest valid rival to pass to (skip stealthed, frozen, or concealed-in-bush rivals)
     let nearestRival: PlayerState | null = null;
     let nearestRivalDist = Infinity;
     for (const r of aliveRivals) {
+      if (isWarlockArena && (r.stealthTimer > 0 || r.iceBlockTimer > 0)) continue;
       const d = Math.hypot(r.x - bot.x, r.y - bot.y);
+      if (
+        isWarlockArena &&
+        r.inBush &&
+        r.bushRevealTimer <= 0 &&
+        r.hitFlashTimer <= 0 &&
+        d > BUSH_PROXIMITY_REVEAL
+      ) {
+        continue;
+      }
       if (d < nearestRivalDist) {
         nearestRivalDist = d;
         nearestRival = r;
@@ -246,20 +371,19 @@ export class BotController {
     }
 
     const distFromCenter = Math.hypot(bot.x, bot.y);
-    const orbitRadius = arenaRadius * 0.68;
+    const safeRadius = isWarlockArena ? Math.max(40, arenaRadius - 36) : arenaRadius * 0.78;
+    const orbitRadius = isWarlockArena ? Math.max(45, arenaRadius * 0.62) : arenaRadius * 0.68;
 
+    let fDist = Infinity;
     if (holdingBall && felhound) {
-      // Kite the Felhound in wide circles!
       const fDx = bot.x - felhound.x;
       const fDy = bot.y - felhound.y;
-      const fDist = Math.hypot(fDx, fDy) || 1;
+      fDist = Math.hypot(fDx, fDy) || 1;
 
-      // Tangent direction around arena center for smooth circular kiting
       const cAngle = Math.atan2(bot.y, bot.x);
       const tangX = -Math.sin(cAngle) * mem.orbitDir;
       const tangY = Math.cos(cAngle) * mem.orbitDir;
 
-      // Blend circular kiting + fleeing directly away from the Felhound + staying near ideal orbit ring
       const radialCorr = (orbitRadius - distFromCenter) / 140;
       const radX = distFromCenter > 1 ? bot.x / distFromCenter : 1;
       const radY = distFromCenter > 1 ? bot.y / distFromCenter : 0;
@@ -267,12 +391,10 @@ export class BotController {
       moveX = tangX * 1.15 + (fDx / fDist) * 0.85 + radX * radialCorr;
       moveY = tangY * 1.15 + (fDy / fDist) * 0.85 + radY * radialCorr;
 
-      // Emergency dash if Felhound is dangerously close!
       if (bot.dashCd <= 0 && fDist < 110) {
         dash = true;
       }
 
-      // Pass the ball to a rival once we've held it briefly or when Felhound closes in!
       if (nearestRival) {
         const flightTime = Math.min(0.45, nearestRivalDist / BALL_THROW_SPEED);
         aimX = nearestRival.x + nearestRival.vx * flightTime * 0.6;
@@ -288,14 +410,13 @@ export class BotController {
         }
       }
     } else {
-      // Not holding the ball: stay away from both the Felhound and the current ball holder!
       if (felhound) {
         const fDx = bot.x - felhound.x;
         const fDy = bot.y - felhound.y;
-        const fDist = Math.hypot(fDx, fDy) || 1;
+        fDist = Math.hypot(fDx, fDy) || 1;
         if (fDist < 220) {
-          moveX += (fDx / fDist) * 1.2;
-          moveY += (fDy / fDist) * 1.2;
+          moveX += (fDx / fDist) * 1.25;
+          moveY += (fDy / fDist) * 1.25;
         }
       }
 
@@ -312,7 +433,6 @@ export class BotController {
         aimY = holder.y;
       }
 
-      // React to incoming thrown ball: sidestep or Reflect Shield!
       if (ball && !ball.holderId) {
         const bSpd = Math.hypot(ball.vx, ball.vy);
         if (bSpd > 20) {
@@ -323,14 +443,13 @@ export class BotController {
           const along = dx * nx + dy * ny;
           const perp = Math.abs(dx * -ny + dy * nx);
           if (along > 0 && along < 230 && perp < bot.radius + ball.radius + 18) {
-            if (bot.shieldCd <= 0 && along / bSpd < 0.24 && Math.random() < 0.45) {
+            if (bot.shieldCd <= 0 && along / bSpd < 0.24 && Math.random() < 0.48) {
               shield = true;
               if (nearestRival) {
                 aimX = nearestRival.x;
                 aimY = nearestRival.y;
               }
             } else {
-              // Dodge perpendicular
               const px = -ny;
               const py = nx;
               moveX += px * mem.strafeDir * 1.8;
@@ -339,12 +458,96 @@ export class BotController {
           }
         }
       }
+    }
 
-      // Gently pull inward from wall so bots don't trap themselves in corners
-      if (distFromCenter > arenaRadius * 0.78) {
-        moveX += (-bot.x / distFromCenter) * 1.3;
-        moveY += (-bot.y / distFromCenter) * 1.3;
+    // Arena edge & lava awareness
+    if (isWarlockArena) {
+      if (distFromCenter > arenaRadius - 14) {
+        moveX += (-bot.x / Math.max(1, distFromCenter)) * 2.6;
+        moveY += (-bot.y / Math.max(1, distFromCenter)) * 2.6;
+        if (bot.dashCd <= 0 && distFromCenter > arenaRadius + 2) {
+          dash = true;
+        }
+      } else if (distFromCenter > safeRadius) {
+        moveX += (-bot.x / Math.max(1, distFromCenter)) * 1.5;
+        moveY += (-bot.y / Math.max(1, distFromCenter)) * 1.5;
       }
+
+      for (const m of meteors) {
+        const dx = bot.x - m.x;
+        const dy = bot.y - m.y;
+        const d = Math.hypot(dx, dy);
+        if (d < m.radius + bot.radius + 22) {
+          const len = d || 1;
+          moveX += (dx / len) * 2.0;
+          moveY += (dy / len) * 2.0;
+        }
+      }
+      for (const lp of lavaPatches) {
+        const dx = bot.x - lp.x;
+        const dy = bot.y - lp.y;
+        const d = Math.hypot(dx, dy);
+        if (d < lp.radius + bot.radius + 14) {
+          const len = d || 1;
+          moveX += (dx / len) * 1.6;
+          moveY += (dy / len) * 1.6;
+        }
+      }
+      for (const lb of lavaBalls) {
+        const dx = bot.x - lb.x;
+        const dy = bot.y - lb.y;
+        const d = Math.hypot(dx, dy);
+        if (d < lb.radius + bot.radius + 42) {
+          const len = d || 1;
+          moveX += (dx / len) * 1.9;
+          moveY += (dy / len) * 1.9;
+        }
+      }
+      for (const b of bushes) {
+        if (b.state !== 'burning') continue;
+        const dx = bot.x - b.x;
+        const dy = bot.y - b.y;
+        if (
+          Math.abs(dx) < b.width * 0.5 + bot.radius + 12 &&
+          Math.abs(dy) < b.height * 0.5 + bot.radius + 12
+        ) {
+          const len = Math.hypot(dx, dy) || 1;
+          moveX += (dx / len) * 1.3;
+          moveY += (dy / len) * 1.3;
+        }
+      }
+
+      // Skill usage in Felhound Hunt Warlock modifier
+      if (bot.skill && bot.skillCd <= 0) {
+        if (bot.skill === 'blink') {
+          if (distFromCenter > arenaRadius + 2 || (holdingBall && fDist < 105)) {
+            skill = true;
+            aimX = 0;
+            aimY = 0;
+          }
+        } else if (bot.skill === 'stealth') {
+          if (holdingBall && fDist < 135 && felhound && felhound.confusedTimer <= 0) {
+            skill = true;
+          }
+        } else if (bot.skill === 'root_orb') {
+          if (felhound && fDist < 220 && Math.random() < 0.08) {
+            skill = true;
+            aimX = felhound.x + felhound.vx * 0.16;
+            aimY = felhound.y + felhound.vy * 0.16;
+          }
+        } else if (bot.skill === 'ice_block') {
+          // Only Ice Block when NOT holding the ball (freezing with ball enrages hound!)
+          if (!holdingBall && ball && !ball.holderId) {
+            const bDist = Math.hypot(ball.x - bot.x, ball.y - bot.y);
+            if (bDist < 95 && bot.shieldCd > 0.2) {
+              skill = true;
+            }
+          }
+        }
+      }
+    } else if (distFromCenter > safeRadius) {
+      moveX += (-bot.x / Math.max(1, distFromCenter)) * 1.3;
+      moveY += (-bot.y / Math.max(1, distFromCenter)) * 1.3;
     }
 
     const mLen = Math.hypot(moveX, moveY);
@@ -353,7 +556,7 @@ export class BotController {
       moveY /= mLen;
     }
 
-    return { moveX, moveY, aimX, aimY, fire, dash, shield };
+    return { moveX, moveY, aimX, aimY, fire, dash, shield, skill };
   }
 
   public chooseShopUpgrades(bot: PlayerState): UpgradeKey[] {
