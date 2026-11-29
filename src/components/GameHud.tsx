@@ -20,6 +20,7 @@ import {
   RoundModifier,
   SkillKey,
 } from '../game/types';
+import { PlayerUpgradesStrip } from './UpgradeIcons';
 
 export interface HudState {
   gameMode: GameMode;
@@ -86,7 +87,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* Top Row: Compact Scoreboard (left), Arena/Felhound Status (center), Controls (right) */}
       <div className="flex items-start justify-between gap-4">
         {/* Top-left Scoreboard */}
-        <div className="bg-[#110d14]/88 border border-[#352724] rounded-md px-3.5 py-2.5 min-w-[232px]">
+        <div className="bg-[#110d14]/88 border border-[#352724] rounded-md px-3.5 py-2.5 min-w-[248px] max-w-[285px]">
           <div className="flex items-center justify-between text-[11px] text-[#9e9186] pb-1.5 mb-1.5 border-b border-[#291f1e]">
             <span>
               {isStandaloneFelhound
@@ -107,50 +108,61 @@ export const GameHud: React.FC<GameHudProps> = ({
                     : `Goal ${hud.targetKills}`}
             </span>
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             {sortedPlayers.map((p) => {
               const isMe = p.id === hud.localPlayerId;
               const holdsBall = passMode && hud.ballHolderId === p.id;
+              const hasAnyUpgrade =
+                !isFelhound && Object.values(p.upgrades).some((lvl) => lvl > 0);
               return (
                 <div
                   key={p.id}
-                  className={`flex items-center justify-between gap-3 text-xs ${
-                    !p.alive ? 'opacity-40 line-through' : ''
-                  }`}
+                  className={`flex flex-col gap-1 ${!p.alive ? 'opacity-45' : ''}`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-[2px] shrink-0"
-                      style={{ backgroundColor: p.color }}
-                    />
-                    <span
-                      className={`truncate max-w-[105px] ${
-                        isMe ? 'font-bold text-amber-200' : 'font-medium text-[#ebe2d8]'
-                      }`}
-                    >
-                      {p.name}
-                    </span>
+                  <div
+                    className={`flex items-center justify-between gap-3 text-xs ${
+                      !p.alive ? 'line-through' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-[2px] shrink-0"
+                        style={{ backgroundColor: p.color }}
+                      />
+                      <span
+                        className={`truncate max-w-[115px] ${
+                          isMe ? 'font-bold text-amber-200' : 'font-medium text-[#ebe2d8]'
+                        }`}
+                      >
+                        {p.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2.5 font-mono-num shrink-0">
+                      {isFelhound ? (
+                        <>
+                          <span className={holdsBall ? 'text-amber-300 font-bold' : 'text-[#9e9186]'}>
+                            {!p.alive ? 'OUT' : holdsBall ? 'BALL' : 'ALIVE'}
+                          </span>
+                          {isStandaloneFelhound && (
+                            <span className="font-bold text-[#f5efe6] w-5 text-right">{p.kills}</span>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {holdsBall && p.alive && (
+                            <span className="text-amber-300 font-bold text-[10px]">BALL</span>
+                          )}
+                          <span className="text-amber-300">{p.gold}g</span>
+                          <span className="font-bold text-[#f5efe6] w-7 text-right">{p.kills}</span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2.5 font-mono-num shrink-0">
-                    {isFelhound ? (
-                      <>
-                        <span className={holdsBall ? 'text-amber-300 font-bold' : 'text-[#9e9186]'}>
-                          {!p.alive ? 'OUT' : holdsBall ? 'BALL' : 'ALIVE'}
-                        </span>
-                        {isStandaloneFelhound && (
-                          <span className="font-bold text-[#f5efe6] w-5 text-right">{p.kills}</span>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        {holdsBall && p.alive && (
-                          <span className="text-amber-300 font-bold text-[10px]">BALL</span>
-                        )}
-                        <span className="text-amber-300">{p.gold}g</span>
-                        <span className="font-bold text-[#f5efe6] w-7 text-right">{p.kills}</span>
-                      </>
-                    )}
-                  </div>
+                  {hasAnyUpgrade && (
+                    <div className="pl-4">
+                      <PlayerUpgradesStrip upgrades={p.upgrades} compact />
+                    </div>
+                  )}
                 </div>
               );
             })}

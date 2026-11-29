@@ -1,6 +1,7 @@
 import React from 'react';
 import { Crown, RotateCcw, Home, Play, Sparkles } from 'lucide-react';
 import { GameMode, PlayerState, RoundSummary } from '../game/types';
+import { PlayerUpgradesStrip } from './UpgradeIcons';
 
 interface MatchOverModalProps {
   gameMode: GameMode;
@@ -50,35 +51,53 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
 
         {/* Final Leaderboard */}
         <div className="mt-6 space-y-2 text-left">
-          {sorted.map((p, idx) => (
-            <div
-              key={p.id}
-              className={`flex items-center justify-between px-4 py-2.5 rounded-md border ${
-                idx === 0
-                  ? 'bg-[#21181e] border-amber-500/40'
-                  : 'bg-[#110d14] border-[#2c2120]'
-              }`}
-            >
-              <div className="flex items-center gap-3">
-                <span className="font-mono-num text-xs text-[#9e9186] w-4">#{idx + 1}</span>
-                <span className="w-3 h-3 rounded-[2px]" style={{ backgroundColor: p.color }} />
-                <span className="text-sm font-semibold text-[#f5efe6]">{p.name}</span>
+          {sorted.map((p, idx) => {
+            const hasUpgrades =
+              !isFelhoundMode && Object.values(p.upgrades).some((lvl) => lvl > 0);
+            return (
+              <div
+                key={p.id}
+                className={`px-4 py-2.5 rounded-md border flex flex-col gap-1.5 ${
+                  idx === 0
+                    ? 'bg-[#21181e] border-amber-500/40'
+                    : 'bg-[#110d14] border-[#2c2120]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="font-mono-num text-xs text-[#9e9186] w-4 shrink-0">
+                      #{idx + 1}
+                    </span>
+                    <span
+                      className="w-3 h-3 rounded-[2px] shrink-0"
+                      style={{ backgroundColor: p.color }}
+                    />
+                    <span className="text-sm font-semibold text-[#f5efe6] truncate">
+                      {p.name}
+                    </span>
+                  </div>
+                  <div className="font-mono-num text-xs flex items-center gap-4 shrink-0">
+                    {!isFelhoundMode && <span className="text-amber-300">{p.gold}g left</span>}
+                    <span className="font-bold text-[#f5efe6] text-sm">
+                      {p.kills}{' '}
+                      {isFelhoundMode
+                        ? p.kills === 1
+                          ? 'Win'
+                          : 'Wins'
+                        : p.kills === 1
+                          ? 'Kill'
+                          : 'Kills'}
+                    </span>
+                  </div>
+                </div>
+                {hasUpgrades && (
+                  <div className="pl-7">
+                    <PlayerUpgradesStrip upgrades={p.upgrades} compact />
+                  </div>
+                )}
               </div>
-              <div className="font-mono-num text-xs flex items-center gap-4">
-                {!isFelhoundMode && <span className="text-amber-300">{p.gold}g left</span>}
-                <span className="font-bold text-[#f5efe6] text-sm">
-                  {p.kills}{' '}
-                  {isFelhoundMode
-                    ? p.kills === 1
-                      ? 'Win'
-                      : 'Wins'
-                    : p.kills === 1
-                      ? 'Kill'
-                      : 'Kills'}
-                </span>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         <div className="mt-7 flex items-center justify-center gap-3">

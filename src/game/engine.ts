@@ -2840,6 +2840,69 @@ export class WarlockEngine {
     }
   }
 
+  private resolveRemainingBotSkirmish(survivors: PlayerState[]): PlayerState | null {
+    if (survivors.length === 0) return null;
+    if (survivors.length === 1) return survivors[0];
+
+    const pool = [...survivors];
+    while (pool.length > 1) {
+      // Weight each bot's survival odds by remaining HP + extra lives + slight skirmish variance
+      let weakestIdx = 0;
+      let weakestScore = Infinity;
+      for (let i = 0; i < pool.length; i++) {
+        const b = pool[i];
+        const effectiveHp = Math.max(1, b.hp) + b.livesRemaining * b.maxHp * 0.5;
+        const score = (effectiveHp + 20) * (0.65 + Math.random() * 0.7);
+        if (score < weakestScore) {
+          weakestScore = score;
+          weakestIdx = i;
+        }
+      }
+
+      const victim = pool.splice(weakestIdx, 1)[0];
+
+      // Pick killer from remaining bots (favor lastDamagedBy if that bot is still in the fight)
+      let killer: PlayerState | null = null;
+      if (victim.lastDamagedBy) {
+        const recentAttacker = pool.find((b) => b.id === victim.lastDamagedBy);
+        if (recentAttacker && Math.random() < 0.75) {
+          killer = recentAttacker;
+        }
+      }
+      if (!killer) {
+        let totalWeight = 0;
+        const weights = pool.map((b) => {
+          const w = Math.max(15, b.hp + b.livesRemaining * 40 + 25);
+          totalWeight += w;
+          return w;
+        });
+        let roll = Math.random() * totalWeight;
+        killer = pool[0];
+        for (let i = 0; i < pool.length; i++) {
+          roll -= weights[i];
+          if (roll <= 0) {
+            killer = pool[i];
+            break;
+          }
+        }
+      }
+
+      victim.alive = false;
+      victim.hp = 0;
+      victim.livesRemaining = 0;
+      victim.deathTime = this.roundTimer;
+
+      if (!this.isTiebreakerRound) {
+        killer.kills += 1;
+        killer.roundKills += 1;
+        killer.gold += KILL_GOLD_REWARD;
+        this.pushKillFeed(`${killer.name} finished ${victim.name}`, killer.color);
+      }
+    }
+
+    return pool[0] ?? null;
+  }
+
   private checkCombatRoundOutcome(dt: number): void {
     const alivePlayers = this.players.filter((p) => p.alive);
     const activeRoster = this.isTiebreakerRound
@@ -2858,7 +2921,7 @@ export class WarlockEngine {
       const winner =
         finalAlive.length <= 1
           ? (finalAlive[0] ?? null)
-          : finalAlive.reduce((best, p) => (p.hp > best.hp ? p : best), finalAlive[0]);
+          : this.resolveRemainingBotSkirmish(finalAlive);
       this.finishRoundWithWinner(winner);
     } else {
       this.roundEndHoldTimer = 0;

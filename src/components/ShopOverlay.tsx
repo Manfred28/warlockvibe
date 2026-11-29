@@ -2,6 +2,7 @@ import React from 'react';
 import { Check, Coins, ArrowRight } from 'lucide-react';
 import { canPlayerAffordAnyUpgrade, getUpgradePrice, UPGRADE_DEFS } from '../game/constants';
 import { PlayerState, RoundSummary, UpgradeKey } from '../game/types';
+import { PlayerUpgradesStrip, UpgradeIconBadge } from './UpgradeIcons';
 
 interface ShopOverlayProps {
   roundSummary: RoundSummary | null;
@@ -91,8 +92,11 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-sm font-bold text-[#f5efe6]">{upg.name}</h3>
-                    <div className="flex items-center gap-1" aria-label={`Level ${level} of 3`}>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <UpgradeIconBadge upgradeKey={upg.key} level={level} size="md" />
+                      <h3 className="text-sm font-bold text-[#f5efe6] truncate">{upg.name}</h3>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0" aria-label={`Level ${level} of 3`}>
                       {[1, 2, 3].map((pip) => (
                         <span
                           key={pip}
@@ -140,16 +144,22 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
 
         {/* Standings Strip + Ready Action */}
         <div className="mt-5 pt-4 border-t border-[#2c2120] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-4 text-xs">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
             {[...players]
               .sort((a, b) => b.kills - a.kills)
               .map((p) => (
-                <div key={p.id} className="flex items-center gap-1.5 font-mono-num">
-                  <span className="w-2.5 h-2.5 rounded-[2px]" style={{ backgroundColor: p.color }} />
-                  <span className="text-[#e6dbd0]">{p.name}</span>
-                  <span className="text-amber-300 font-bold">
-                    {p.kills}/{targetKills}
-                  </span>
+                <div
+                  key={p.id}
+                  className="flex flex-col gap-1 bg-[#110d14] border border-[#2a2021] rounded px-2.5 py-1.5"
+                >
+                  <div className="flex items-center gap-1.5 font-mono-num">
+                    <span className="w-2.5 h-2.5 rounded-[2px] shrink-0" style={{ backgroundColor: p.color }} />
+                    <span className="text-[#e6dbd0] font-medium">{p.name}</span>
+                    <span className="text-amber-300 font-bold ml-1">
+                      {p.kills}/{targetKills}
+                    </span>
+                  </div>
+                  <PlayerUpgradesStrip upgrades={p.upgrades} compact />
                 </div>
               ))}
           </div>

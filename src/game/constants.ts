@@ -25,9 +25,9 @@ export const SHOP_AUTO_START_GRACE = 0.85; // Brief grace beat after final purch
 
 // Hungry Hungry Felhound Tuning (Drift + Straight-Line Charge + Wall Reset + Rising Base Speed)
 export const FELHOUND_RADIUS = 26;
-export const FELHOUND_BASE_SPEED = 165; // Initial base speed (slower than player 248 walk speed)
-export const FELHOUND_BASE_SPEED_PER_SEC = 4.2; // Base speed gradually rises over time
-export const FELHOUND_MAX_BASE_SPEED = 325;
+export const FELHOUND_BASE_SPEED = 150; // Initial base speed (slower than player 212 walk speed)
+export const FELHOUND_BASE_SPEED_PER_SEC = 4.0; // Base speed gradually rises over time
+export const FELHOUND_MAX_BASE_SPEED = 300;
 export const FELHOUND_DRIFT_ACCEL = 28; // Steady speed buildup while kiting/turning
 export const FELHOUND_STRAIGHT_ACCEL = 128; // Rapid surge when charging in a straight line
 export const FELHOUND_LATERAL_ACCEL = 580; // Drift grip at lower speeds
@@ -44,8 +44,8 @@ export const BALL_PASS_COOLDOWN = 0.45; // Brief hold moment before passing agai
 // Player Physics
 export const PLAYER_RADIUS = 19;
 export const PLAYER_BASE_HP = 100;
-export const PLAYER_MOVE_ACCEL = 1800;
-export const PLAYER_MAX_SPEED = 248;
+export const PLAYER_MOVE_ACCEL = 1600;
+export const PLAYER_MAX_SPEED = 212;
 export const PLAYER_FRICTION = 5.4;
 export const PLAYER_KNOCKBACK_FRICTION = 2.6;
 export const DASH_SPEED = 560;
