@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Flame, Shield, Swords, Users, Volume2, VolumeX, Zap } from 'lucide-react';
 import { GameMode } from '../game/types';
 
-const KEYART_SRC = '/src/assets/images/warlock_arena_keyart_1795950260634.jpg';
+const KEYART_SRC = `${import.meta.env.BASE_URL}src/assets/images/warlock_arena_keyart_1795950260634.jpg`;
 
 interface TitleScreenProps {
   muted: boolean;

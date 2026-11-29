@@ -2,7 +2,7 @@ import { ARENA_INITIAL_RADIUS, FELHOUND_ARENA_RADIUS } from './constants';
 import { WarlockEngine } from './engine';
 import { FelhoundEntity, HotPotatoBall, PlayerState, Projectile } from './types';
 
-const BASALT_FLOOR_SRC = '/src/assets/images/basalt_arena_floor_1795950261072.jpg';
+const BASALT_FLOOR_SRC = `${import.meta.env.BASE_URL}src/assets/images/basalt_arena_floor_1795950261072.jpg`;
 
 export class WarlockRenderer {
   private floorImg: HTMLImageElement | null = null;
