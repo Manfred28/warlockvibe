@@ -20,10 +20,49 @@ import {
 
 const BASALT_FLOOR_SRC = `${import.meta.env.BASE_URL}src/assets/images/basalt_arena_floor_1795950261072.jpg`;
 
+function createGlowSprite(
+  size: number,
+  stops: Array<[number, string]>
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const gctx = c.getContext('2d');
+  if (!gctx) return null;
+  const half = size * 0.5;
+  const grad = gctx.createRadialGradient(half, half, 0, half, half, half);
+  for (const [offset, color] of stops) {
+    grad.addColorStop(offset, color);
+  }
+  gctx.fillStyle = grad;
+  gctx.fillRect(0, 0, size, size);
+  return c;
+}
+
 export class WarlockRenderer {
+  public lowFxMode = false;
+
   private floorImg: HTMLImageElement | null = null;
   private floorLoaded = false;
   private lavaEmbers: Array<{ x: number; y: number; r: number; speed: number; phase: number }> = [];
+
+  // Cached static backdrop canvas (rebuilt only on resize or mode change)
+  private backdropCanvas: HTMLCanvasElement | null = null;
+  private backdropW = 0;
+  private backdropH = 0;
+  private backdropIsFelhound: boolean | null = null;
+
+  // Pre-rendered offscreen radial glow sprites (replaces dozens of per-frame createRadialGradient calls)
+  private magmaSprite: HTMLCanvasElement | null = null;
+  private fireGlowSprite: HTMLCanvasElement | null = null;
+  private superGlowSprite: HTMLCanvasElement | null = null;
+  private lavaBoostGlowSprite: HTMLCanvasElement | null = null;
+  private rootGlowSprite: HTMLCanvasElement | null = null;
+  private ballGlowSprite: HTMLCanvasElement | null = null;
+  private lavaBallAuraSprite: HTMLCanvasElement | null = null;
+  private lavaPatchSprite: HTMLCanvasElement | null = null;
+  private felAuraSprite: HTMLCanvasElement | null = null;
 
   constructor() {
     if (typeof Image !== 'undefined') {
@@ -35,6 +74,57 @@ export class WarlockRenderer {
       this.floorImg = img;
     }
 
+    this.magmaSprite = createGlowSprite(128, [
+      [0, 'rgba(251, 146, 60, 0.36)'],
+      [0.45, 'rgba(234, 88, 12, 0.18)'],
+      [1, 'rgba(124, 45, 18, 0)'],
+    ]);
+    this.fireGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(254, 249, 195, 0.95)'],
+      [0.45, 'rgba(249, 115, 22, 0.65)'],
+      [1, 'rgba(220, 38, 38, 0)'],
+    ]);
+    this.superGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(255, 255, 255, 0.98)'],
+      [0.35, 'rgba(254, 240, 138, 0.82)'],
+      [0.65, 'rgba(251, 146, 60, 0.45)'],
+      [1, 'rgba(251, 146, 60, 0)'],
+    ]);
+    this.lavaBoostGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(255, 255, 255, 1)'],
+      [0.32, 'rgba(253, 224, 71, 0.92)'],
+      [0.62, 'rgba(234, 88, 12, 0.62)'],
+      [1, 'rgba(220, 38, 38, 0)'],
+    ]);
+    this.rootGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(209, 250, 229, 0.95)'],
+      [0.45, 'rgba(52, 211, 153, 0.72)'],
+      [1, 'rgba(16, 185, 129, 0)'],
+    ]);
+    this.ballGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(255, 255, 255, 0.98)'],
+      [0.35, 'rgba(250, 204, 21, 0.85)'],
+      [0.7, 'rgba(249, 115, 22, 0.35)'],
+      [1, 'rgba(249, 115, 22, 0)'],
+    ]);
+    this.lavaBallAuraSprite = createGlowSprite(96, [
+      [0, 'rgba(254, 240, 138, 0.95)'],
+      [0.45, 'rgba(249, 115, 22, 0.72)'],
+      [0.8, 'rgba(220, 38, 38, 0.28)'],
+      [1, 'rgba(220, 38, 38, 0)'],
+    ]);
+    this.lavaPatchSprite = createGlowSprite(128, [
+      [0, 'rgba(254, 240, 138, 0.92)'],
+      [0.45, 'rgba(249, 115, 22, 0.88)'],
+      [0.82, 'rgba(185, 28, 28, 0.82)'],
+      [1, 'rgba(124, 45, 18, 0)'],
+    ]);
+    this.felAuraSprite = createGlowSprite(128, [
+      [0, 'rgba(244, 63, 94, 0.52)'],
+      [0.55, 'rgba(168, 85, 247, 0.34)'],
+      [1, 'rgba(168, 85, 247, 0)'],
+    ]);
+
     for (let i = 0; i < 65; i++) {
       this.lavaEmbers.push({
         x: (Math.random() - 0.5) * 1400,
@@ -44,6 +134,52 @@ export class WarlockRenderer {
         phase: Math.random() * Math.PI * 2,
       });
     }
+  }
+
+  private ensureBackdropCache(width: number, height: number, isFelhound: boolean): HTMLCanvasElement | null {
+    if (typeof document === 'undefined') return null;
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
+    if (
+      this.backdropCanvas &&
+      this.backdropW === w &&
+      this.backdropH === h &&
+      this.backdropIsFelhound === isFelhound
+    ) {
+      return this.backdropCanvas;
+    }
+    const c = this.backdropCanvas ?? document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const bctx = c.getContext('2d');
+    if (!bctx) return null;
+
+    const bgGrad = bctx.createRadialGradient(
+      w * 0.5,
+      h * 0.5,
+      40,
+      w * 0.5,
+      h * 0.5,
+      Math.max(w, h) * 0.72
+    );
+    if (isFelhound) {
+      bgGrad.addColorStop(0, '#1e1330');
+      bgGrad.addColorStop(0.55, '#110b1c');
+      bgGrad.addColorStop(1, '#08050d');
+    } else {
+      bgGrad.addColorStop(0, '#7c2d12');
+      bgGrad.addColorStop(0.45, '#59160a');
+      bgGrad.addColorStop(0.8, '#2b0906');
+      bgGrad.addColorStop(1, '#140505');
+    }
+    bctx.fillStyle = bgGrad;
+    bctx.fillRect(0, 0, w, h);
+
+    this.backdropCanvas = c;
+    this.backdropW = w;
+    this.backdropH = h;
+    this.backdropIsFelhound = isFelhound;
+    return c;
   }
 
   public getWorldScale(
@@ -124,22 +260,24 @@ export class WarlockRenderer {
       this.drawFelhoundSightline(ctx, engine.felhound, engine.ball, timeSec);
     }
 
-    // 4. Shockwaves
-    for (const sw of engine.shockwaves) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
-      ctx.strokeStyle = sw.color;
-      ctx.globalAlpha = Math.max(0, sw.alpha);
-      ctx.lineWidth = sw.lineWidth;
-      ctx.stroke();
-      ctx.restore();
+    // 4. Shockwaves (avoid save/restore per item)
+    if (engine.shockwaves.length > 0) {
+      for (const sw of engine.shockwaves) {
+        ctx.beginPath();
+        ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+        ctx.strokeStyle = sw.color;
+        ctx.globalAlpha = Math.max(0, sw.alpha);
+        ctx.lineWidth = sw.lineWidth;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
     }
 
     const localViewer = engine.players.find((p) => p.id === localPlayerId) ?? null;
 
     // 5. Player Afterimages (hidden if stealthed or bush-concealed to non-local viewer)
     for (const p of engine.players) {
+      if (p.afterimages.length === 0) continue;
       if (p.id !== localPlayerId) {
         if (p.stealthTimer > 0) continue;
         if (
@@ -153,16 +291,15 @@ export class WarlockRenderer {
           continue;
         }
       }
+      ctx.fillStyle = p.color;
       for (const img of p.afterimages) {
-        ctx.save();
+        ctx.globalAlpha = Math.max(0, img.alpha * 0.45);
         ctx.beginPath();
         ctx.arc(img.x, img.y, p.radius * 0.9, 0, Math.PI * 2);
-        ctx.fillStyle = p.color;
-        ctx.globalAlpha = Math.max(0, img.alpha * 0.45);
         ctx.fill();
-        ctx.restore();
       }
     }
+    ctx.globalAlpha = 1;
 
     // 6. Warlocks (stay Warlocks in both Combat and Hungry Hungry Felhound!)
     const hasFelhoundMod = engine.hasModifier('felhound_arena');
@@ -213,29 +350,33 @@ export class WarlockRenderer {
       this.drawFallingMeteorRock(ctx, m, timeSec);
     }
 
-    // 9. Particles
-    for (const pt of engine.particles) {
-      ctx.save();
-      ctx.globalAlpha = pt.alpha;
-      ctx.fillStyle = pt.color;
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, pt.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+    // 9. Particles (batched without per-particle save/restore)
+    if (engine.particles.length > 0) {
+      const step = this.lowFxMode ? 2 : 1;
+      for (let i = 0; i < engine.particles.length; i += step) {
+        const pt = engine.particles[i];
+        ctx.globalAlpha = pt.alpha;
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     }
 
     // 10. Floating Combat Callouts
-    for (const ft of engine.floatingTexts) {
-      const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.4);
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.font = `700 ${Math.round(13 * ft.scale)}px "JetBrains Mono", monospace`;
+    if (engine.floatingTexts.length > 0) {
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#09070a';
-      ctx.fillText(ft.text, ft.x + 1.5, ft.y + 1.5);
-      ctx.fillStyle = ft.color;
-      ctx.fillText(ft.text, ft.x, ft.y);
-      ctx.restore();
+      for (const ft of engine.floatingTexts) {
+        const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.4);
+        ctx.globalAlpha = alpha;
+        ctx.font = `700 ${Math.round(13 * ft.scale)}px "JetBrains Mono", monospace`;
+        ctx.fillStyle = '#09070a';
+        ctx.fillText(ft.text, ft.x + 1.5, ft.y + 1.5);
+        ctx.fillStyle = ft.color;
+        ctx.fillText(ft.text, ft.x, ft.y);
+      }
+      ctx.globalAlpha = 1;
     }
 
     ctx.restore();
@@ -265,63 +406,66 @@ export class WarlockRenderer {
     height: number,
     t: number
   ): void {
-    const bgGrad = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.5,
-      40,
-      width * 0.5,
-      height * 0.5,
-      Math.max(width, height) * 0.72
-    );
-    bgGrad.addColorStop(0, '#7c2d12');
-    bgGrad.addColorStop(0.45, '#59160a');
-    bgGrad.addColorStop(0.8, '#2b0906');
-    bgGrad.addColorStop(1, '#140505');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
+    const cachedBg = this.ensureBackdropCache(width, height, false);
+    if (cachedBg) {
+      ctx.drawImage(cachedBg, 0, 0, width, height);
+    } else {
+      ctx.fillStyle = '#2b0906';
+      ctx.fillRect(0, 0, width, height);
+    }
 
-    ctx.save();
-    const cellCount = 14;
-    for (let i = 0; i < cellCount; i++) {
-      const angle = (i / cellCount) * Math.PI * 2 + t * 0.08;
-      const dist = 140 + ((i * 73) % 340) + Math.sin(t * 0.6 + i) * 28;
-      const cx = width * 0.5 + Math.cos(angle) * dist;
-      const cy = height * 0.5 + Math.sin(angle) * dist * 0.72;
-      const r = 90 + (i % 4) * 38 + Math.sin(t * 1.4 + i * 1.7) * 14;
-
-      const magma = ctx.createRadialGradient(cx, cy, 4, cx, cy, r);
-      magma.addColorStop(0, 'rgba(251, 146, 60, 0.36)');
-      magma.addColorStop(0.45, 'rgba(234, 88, 12, 0.18)');
-      magma.addColorStop(1, 'rgba(124, 45, 18, 0)');
-      ctx.fillStyle = magma;
+    if (this.lowFxMode) {
+      // Lightweight magma ember dots only in Low-FX mode
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.35)';
       ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      for (let i = 0; i < this.lavaEmbers.length; i += 3) {
+        const e = this.lavaEmbers[i];
+        const ex = ((e.x + width * 0.5 + Math.sin(t * 0.7 + e.phase) * 26) % width + width) % width;
+        const ey = ((e.y + height * 0.5 - t * e.speed) % height + height) % height;
+        ctx.moveTo(ex + e.r, ey);
+        ctx.arc(ex, ey, e.r, 0, Math.PI * 2);
+      }
       ctx.fill();
+      return;
+    }
+
+    // Stamp pre-rendered magma glow sprite instead of creating 14 radial gradients per frame
+    if (this.magmaSprite) {
+      const cellCount = 12;
+      for (let i = 0; i < cellCount; i++) {
+        const angle = (i / cellCount) * Math.PI * 2 + t * 0.08;
+        const dist = 140 + ((i * 73) % 340) + Math.sin(t * 0.6 + i) * 28;
+        const cx = width * 0.5 + Math.cos(angle) * dist;
+        const cy = height * 0.5 + Math.sin(angle) * dist * 0.72;
+        const r = 90 + (i % 4) * 38 + Math.sin(t * 1.4 + i * 1.7) * 14;
+        ctx.drawImage(this.magmaSprite, cx - r, cy - r, r * 2, r * 2);
+      }
     }
 
     ctx.strokeStyle = 'rgba(253, 186, 116, 0.16)';
     ctx.lineWidth = 2;
-    for (let row = 0; row < 7; row++) {
-      const baseY = (height / 7) * (row + 0.5);
-      ctx.beginPath();
-      for (let x = 0; x <= width; x += 64) {
+    ctx.beginPath();
+    for (let row = 0; row < 6; row++) {
+      const baseY = (height / 6) * (row + 0.5);
+      for (let x = 0; x <= width; x += 80) {
         const y = baseY + Math.sin(x * 0.008 + t * 0.8 + row * 1.3) * 22;
         if (x === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-      ctx.stroke();
     }
+    ctx.stroke();
 
-    for (const e of this.lavaEmbers) {
+    ctx.fillStyle = '#fde047';
+    for (let i = 0; i < this.lavaEmbers.length; i += 2) {
+      const e = this.lavaEmbers[i];
       const ex = ((e.x + width * 0.5 + Math.sin(t * 0.7 + e.phase) * 26) % width + width) % width;
       const ey = ((e.y + height * 0.5 - t * e.speed) % height + height) % height;
-      const alpha = 0.25 + 0.35 * Math.sin(t * 3 + e.phase);
-      ctx.fillStyle = `rgba(253, 224, 71, ${alpha})`;
+      ctx.globalAlpha = 0.25 + 0.35 * Math.sin(t * 3 + e.phase);
       ctx.beginPath();
       ctx.arc(ex, ey, e.r, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   private drawFelhoundBackdrop(
@@ -330,28 +474,25 @@ export class WarlockRenderer {
     height: number,
     t: number
   ): void {
-    const bgGrad = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.5,
-      40,
-      width * 0.5,
-      height * 0.5,
-      Math.max(width, height) * 0.72
-    );
-    bgGrad.addColorStop(0, '#1e1330');
-    bgGrad.addColorStop(0.55, '#110b1c');
-    bgGrad.addColorStop(1, '#08050d');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
+    const cachedBg = this.ensureBackdropCache(width, height, true);
+    if (cachedBg) {
+      ctx.drawImage(cachedBg, 0, 0, width, height);
+    } else {
+      ctx.fillStyle = '#110b1c';
+      ctx.fillRect(0, 0, width, height);
+    }
 
-    for (const e of this.lavaEmbers) {
+    ctx.fillStyle = 'rgba(192, 132, 252, 0.22)';
+    ctx.beginPath();
+    const step = this.lowFxMode ? 3 : 2;
+    for (let i = 0; i < this.lavaEmbers.length; i += step) {
+      const e = this.lavaEmbers[i];
       const ex = ((e.x + width * 0.5 + Math.cos(t * 0.6 + e.phase) * 24) % width + width) % width;
       const ey = ((e.y + height * 0.5 - t * e.speed * 0.6) % height + height) % height;
-      ctx.fillStyle = 'rgba(192, 132, 252, 0.22)';
-      ctx.beginPath();
+      ctx.moveTo(ex + e.r, ey);
       ctx.arc(ex, ey, e.r, 0, Math.PI * 2);
-      ctx.fill();
     }
+    ctx.fill();
   }
 
   private drawArenaPlatform(
@@ -942,16 +1083,13 @@ export class WarlockRenderer {
     ctx.save();
     ctx.translate(fel.x, fel.y);
 
-    // Threat aura that grows fiercer as the Felhound accelerates
+    // Threat aura using cached glow sprite
     const auraR = fel.radius * (1.8 + rageRatio * 0.8);
-    const aura = ctx.createRadialGradient(0, 0, 6, 0, 0, auraR);
-    aura.addColorStop(0, `rgba(244, 63, 94, ${0.28 + rageRatio * 0.35})`);
-    aura.addColorStop(0.55, `rgba(168, 85, 247, ${0.22 + rageRatio * 0.2})`);
-    aura.addColorStop(1, 'rgba(168, 85, 247, 0)');
-    ctx.fillStyle = aura;
-    ctx.beginPath();
-    ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-    ctx.fill();
+    if (this.felAuraSprite) {
+      ctx.globalAlpha = 0.6 + rageRatio * 0.4;
+      ctx.drawImage(this.felAuraSprite, -auraR, -auraR, auraR * 2, auraR * 2);
+      ctx.globalAlpha = 1;
+    }
 
     // Ground shadow
     ctx.beginPath();
@@ -1092,17 +1230,18 @@ export class WarlockRenderer {
     ball: HotPotatoBall,
     t: number
   ): void {
-    // Trail when thrown
-    for (let i = 0; i < ball.trail.length; i++) {
-      const tr = ball.trail[i];
-      const frac = (i + 1) / ball.trail.length;
-      ctx.save();
-      ctx.globalAlpha = frac * 0.55;
+    // Trail when thrown (batched without per-segment save/restore)
+    if (!this.lowFxMode && ball.trail.length > 0) {
       ctx.fillStyle = '#fde047';
-      ctx.beginPath();
-      ctx.arc(tr.x, tr.y, ball.radius * (0.35 + frac * 0.6), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      for (let i = 0; i < ball.trail.length; i++) {
+        const tr = ball.trail[i];
+        const frac = (i + 1) / ball.trail.length;
+        ctx.globalAlpha = frac * 0.55;
+        ctx.beginPath();
+        ctx.arc(tr.x, tr.y, ball.radius * (0.35 + frac * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     }
 
     const pulse = 1 + Math.sin(t * 14) * 0.14;
@@ -1111,15 +1250,10 @@ export class WarlockRenderer {
     ctx.save();
     ctx.translate(ball.x, ball.y);
 
-    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, r * 2.8);
-    glow.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-    glow.addColorStop(0.35, 'rgba(250, 204, 21, 0.85)');
-    glow.addColorStop(0.7, 'rgba(249, 115, 22, 0.35)');
-    glow.addColorStop(1, 'rgba(249, 115, 22, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 2.8, 0, Math.PI * 2);
-    ctx.fill();
+    if (this.ballGlowSprite) {
+      const gr = r * 2.8;
+      ctx.drawImage(this.ballGlowSprite, -gr, -gr, gr * 2, gr * 2);
+    }
 
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
@@ -1146,15 +1280,14 @@ export class WarlockRenderer {
     ctx.translate(patch.x, patch.y);
     ctx.globalAlpha = fade;
 
-    const grad = ctx.createRadialGradient(0, 0, r * 0.15, 0, 0, r);
-    grad.addColorStop(0, 'rgba(254, 240, 138, 0.92)');
-    grad.addColorStop(0.45, 'rgba(249, 115, 22, 0.88)');
-    grad.addColorStop(0.82, 'rgba(185, 28, 28, 0.82)');
-    grad.addColorStop(1, 'rgba(124, 45, 18, 0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fill();
+    if (this.lavaPatchSprite) {
+      ctx.drawImage(this.lavaPatchSprite, -r, -r, r * 2, r * 2);
+    } else {
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.82)';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Jagged scorched rim
     ctx.beginPath();
@@ -1305,31 +1438,26 @@ export class WarlockRenderer {
     ctx.save();
     ctx.translate(lb.x, lb.y);
 
-    // Outer molten corona
-    const aura = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.9);
-    aura.addColorStop(0, 'rgba(254, 240, 138, 0.95)');
-    aura.addColorStop(0.45, 'rgba(249, 115, 22, 0.72)');
-    aura.addColorStop(0.8, 'rgba(220, 38, 38, 0.28)');
-    aura.addColorStop(1, 'rgba(220, 38, 38, 0)');
-    ctx.fillStyle = aura;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
-    ctx.fill();
+    // Outer molten corona (cached glow sprite)
+    if (this.lavaBallAuraSprite) {
+      const ar = r * 1.9;
+      ctx.drawImage(this.lavaBallAuraSprite, -ar, -ar, ar * 2, ar * 2);
+    }
 
     // Rolling basalt-magma sphere
     ctx.rotate(t * 3.2 * (lb.id % 2 === 0 ? 1 : -1));
-    const core = ctx.createRadialGradient(-r * 0.2, -r * 0.2, 2, 0, 0, r);
-    core.addColorStop(0, '#fffbeb');
-    core.addColorStop(0.35, '#fde047');
-    core.addColorStop(0.72, '#ea580c');
-    core.addColorStop(1, '#991b1b');
-    ctx.fillStyle = core;
+    ctx.fillStyle = '#ea580c';
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.lineWidth = 2.6;
     ctx.strokeStyle = '#fef08a';
     ctx.stroke();
+
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(-r * 0.18, -r * 0.18, r * 0.56, 0, Math.PI * 2);
+    ctx.fill();
 
     // Glowing magma veins
     ctx.strokeStyle = 'rgba(124, 45, 18, 0.55)';
@@ -1347,11 +1475,7 @@ export class WarlockRenderer {
   private drawProjectile(ctx: CanvasRenderingContext2D, proj: Projectile, t: number): void {
     const isRootOrb = proj.kind === 'root_orb';
 
-    for (let i = 0; i < proj.trail.length; i++) {
-      const tr = proj.trail[i];
-      const frac = (i + 1) / proj.trail.length;
-      ctx.save();
-      ctx.globalAlpha = frac * (proj.supercharged ? 0.68 : 0.46);
+    if (!this.lowFxMode && proj.trail.length > 0) {
       ctx.fillStyle = isRootOrb
         ? '#34d399'
         : proj.lavaBoosted
@@ -1359,10 +1483,16 @@ export class WarlockRenderer {
           : proj.supercharged
             ? '#fef08a'
             : '#f97316';
-      ctx.beginPath();
-      ctx.arc(tr.x, tr.y, tr.r * (0.35 + frac * 0.65), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      const maxAlpha = proj.supercharged ? 0.68 : 0.46;
+      for (let i = 0; i < proj.trail.length; i++) {
+        const tr = proj.trail[i];
+        const frac = (i + 1) / proj.trail.length;
+        ctx.globalAlpha = frac * maxAlpha;
+        ctx.beginPath();
+        ctx.arc(tr.x, tr.y, tr.r * (0.35 + frac * 0.65), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
     }
 
     const pulse = 1 + Math.sin(t * 28 + proj.id) * 0.06;
@@ -1372,14 +1502,10 @@ export class WarlockRenderer {
     ctx.translate(proj.x, proj.y);
 
     if (isRootOrb) {
-      const aura = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 2.4);
-      aura.addColorStop(0, 'rgba(209, 250, 229, 0.95)');
-      aura.addColorStop(0.45, 'rgba(52, 211, 153, 0.72)');
-      aura.addColorStop(1, 'rgba(16, 185, 129, 0)');
-      ctx.fillStyle = aura;
-      ctx.beginPath();
-      ctx.arc(0, 0, r * 2.4, 0, Math.PI * 2);
-      ctx.fill();
+      if (this.rootGlowSprite) {
+        const gr = r * 2.4;
+        ctx.drawImage(this.rootGlowSprite, -gr, -gr, gr * 2, gr * 2);
+      }
 
       ctx.rotate(t * 6);
       ctx.beginPath();
@@ -1406,33 +1532,15 @@ export class WarlockRenderer {
       return;
     }
 
-    const aura = ctx.createRadialGradient(
-      0,
-      0,
-      r * 0.2,
-      0,
-      0,
-      r * (proj.lavaBoosted ? 3.0 : proj.supercharged ? 2.6 : 2.0)
-    );
-    if (proj.lavaBoosted) {
-      aura.addColorStop(0, 'rgba(255, 255, 255, 1)');
-      aura.addColorStop(0.32, 'rgba(253, 224, 71, 0.92)');
-      aura.addColorStop(0.62, 'rgba(234, 88, 12, 0.62)');
-      aura.addColorStop(1, 'rgba(220, 38, 38, 0)');
-    } else if (proj.supercharged) {
-      aura.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-      aura.addColorStop(0.35, 'rgba(254, 240, 138, 0.82)');
-      aura.addColorStop(0.65, 'rgba(251, 146, 60, 0.45)');
-      aura.addColorStop(1, 'rgba(251, 146, 60, 0)');
-    } else {
-      aura.addColorStop(0, 'rgba(254, 249, 195, 0.95)');
-      aura.addColorStop(0.45, 'rgba(249, 115, 22, 0.65)');
-      aura.addColorStop(1, 'rgba(220, 38, 38, 0)');
+    const glowSprite = proj.lavaBoosted
+      ? this.lavaBoostGlowSprite
+      : proj.supercharged
+        ? this.superGlowSprite
+        : this.fireGlowSprite;
+    if (glowSprite) {
+      const gr = r * (proj.lavaBoosted ? 3.0 : proj.supercharged ? 2.6 : 2.0);
+      ctx.drawImage(glowSprite, -gr, -gr, gr * 2, gr * 2);
     }
-    ctx.fillStyle = aura;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * (proj.lavaBoosted ? 3.0 : proj.supercharged ? 2.6 : 2.0), 0, Math.PI * 2);
-    ctx.fill();
 
     if (proj.hasSplash || proj.lavaBoosted) {
       const fusePct = proj.hasSplash

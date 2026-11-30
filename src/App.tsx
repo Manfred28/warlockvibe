@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { GameHud, HudState } from './components/GameHud';
 import { LobbyOverlay } from './components/LobbyOverlay';
 import { MatchOverModal, PauseModal } from './components/MatchOverModal';
@@ -12,6 +13,11 @@ import {
   FIXED_DT,
   PLAYER_PALETTES,
 } from './game/constants';
+import {
+  AnalyticsReport,
+  diagnostics,
+  downloadAnalyticsReport,
+} from './game/diagnostics';
 import { WarlockEngine } from './game/engine';
 import { LobbySyncPayload, P2PNetworkManager } from './game/network';
 import {
@@ -57,6 +63,19 @@ export default function App() {
   // Throttled HUD & Shop snapshot for React overlays
   const [hud, setHud] = useState<HudState | null>(null);
   const [shopTick, setShopTick] = useState(0);
+
+  // Hidden-by-default F1 Performance & Network Analytics modal + persisted Low-FX mode
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [diagReport, setDiagReport] = useState<AnalyticsReport | null>(null);
+  const [lowFxMode, setLowFxMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('warlock_caldera_low_fx') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const diagOpenRef = useRef<boolean>(false);
+  const lowFxModeRef = useRef<boolean>(lowFxMode);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<WarlockEngine>(new WarlockEngine());
@@ -106,7 +125,73 @@ export default function App() {
     engineRef.current.setPlayerAvatar(localPlayerIdRef.current, nextUrl);
   }, []);
 
+  const buildDiagnosticsSnapshot = useCallback(async (): Promise<AnalyticsReport> => {
+    const engine = engineRef.current;
+    const net = netRef.current;
+    const hasNetSession = !isSoloRef.current && Boolean(net && net.lobbyName);
+    const networkDiag = hasNetSession && net ? await net.getDiagnosticsAsync() : null;
+    const role: 'solo' | 'host' | 'guest' = isSoloRef.current
+      ? 'solo'
+      : isHostRef.current
+        ? 'host'
+        : 'guest';
+    return diagnostics.buildReport({
+      role,
+      gameMode: engine.gameMode,
+      phase: phaseRef.current,
+      playerCount: engine.players.length || lobbyMembers.length,
+      humanCount:
+        engine.players.length > 0
+          ? engine.players.filter((p) => !p.isBot).length
+          : lobbyMembers.filter((m) => !m.isBot).length,
+      roundNumber: engine.roundNumber,
+      activeModifiers: [...engine.activeModifiers],
+      network: networkDiag,
+    });
+  }, [lobbyMembers]);
+
+  const handleToggleLowFx = useCallback(() => {
+    setLowFxMode((prev) => {
+      const next = !prev;
+      lowFxModeRef.current = next;
+      rendererRef.current.lowFxMode = next;
+      diagnostics.lowFxMode = next;
+      try {
+        localStorage.setItem('warlock_caldera_low_fx', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      diagnostics.recordEvent('low-fx', next ? 'enabled' : 'disabled');
+      window.dispatchEvent(new Event('resize'));
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    lowFxModeRef.current = lowFxMode;
+    rendererRef.current.lowFxMode = lowFxMode;
+    diagnostics.lowFxMode = lowFxMode;
+  }, [lowFxMode]);
+
+  useEffect(() => {
+    diagOpenRef.current = diagOpen;
+    if (!diagOpen) return;
+    let cancelled = false;
+    const refresh = () => {
+      void buildDiagnosticsSnapshot().then((rep) => {
+        if (!cancelled) setDiagReport(rep);
+      });
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [diagOpen, buildDiagnosticsSnapshot]);
+
   const refreshHudFromEngine = useCallback(() => {
+    const t0 = performance.now();
     const engine = engineRef.current;
     const pct = Math.max(
       0,
@@ -140,6 +225,7 @@ export default function App() {
     if (engine.phase === 'SHOP' || engine.phase === 'SKILL_SELECT') {
       setShopTick((t) => t + 1);
     }
+    diagnostics.recordHudRefresh(performance.now() - t0);
   }, [syncPhase]);
 
   // Initialize P2P Network Manager once
@@ -517,12 +603,29 @@ export default function App() {
   // Global keyboard & pointer listeners
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const code = e.code;
+
+      // F1 toggles Performance & Network Analytics panel; Shift+F1 exports JSON immediately
+      if (code === 'F1') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          void buildDiagnosticsSnapshot().then((rep) => downloadAnalyticsReport(rep));
+        } else {
+          setDiagOpen((prev) => !prev);
+        }
+        return;
+      }
+
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
 
-      const code = e.code;
       if (code === 'Escape') {
+        if (diagOpenRef.current) {
+          e.preventDefault();
+          setDiagOpen(false);
+          return;
+        }
         if (phaseRef.current === 'PLAYING' || phaseRef.current === 'FELHOUND') {
           e.preventDefault();
           handleOpenPause();
@@ -572,7 +675,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [handleOpenPause]);
+  }, [handleOpenPause, buildDiagnosticsSnapshot]);
 
   // Isolated 60Hz fixed-timestep simulation + requestAnimationFrame render loop
   useEffect(() => {
@@ -591,9 +694,13 @@ export default function App() {
 
     let cssW = window.innerWidth;
     let cssH = window.innerHeight;
+    let adaptiveDprCap = 1.5;
+    let slowRenderAccumSec = 0;
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const maxDpr = lowFxModeRef.current ? 1 : adaptiveDprCap;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+      diagnostics.effectiveDpr = Math.round(dpr * 100) / 100;
       cssW = window.innerWidth;
       cssH = window.innerHeight;
       canvas.width = Math.floor(cssW * dpr);
@@ -679,7 +786,8 @@ export default function App() {
     };
 
     const loop = (now: number) => {
-      const rawDt = (now - lastTime) / 1000;
+      const frameMs = now - lastTime;
+      const rawDt = frameMs / 1000;
       lastTime = now;
       const clampedDt = Math.min(Math.max(rawDt, 0), 0.05);
       accumulator += clampedDt;
@@ -687,7 +795,10 @@ export default function App() {
       const engine = engineRef.current;
       const net = netRef.current;
 
+      const simStart = performance.now();
+      let simTicks = 0;
       while (accumulator >= FIXED_DT) {
+        simTicks++;
         const input = buildLocalInput();
         engine.step(localPlayerIdRef.current, input);
 
@@ -710,11 +821,53 @@ export default function App() {
 
         accumulator -= FIXED_DT;
       }
+      const simMs = performance.now() - simStart;
 
+      const renderStart = performance.now();
       rendererRef.current.render(ctx, engine, cssW, cssH, localPlayerIdRef.current, now / 1000);
+      const renderMs = performance.now() - renderStart;
+
+      // Auto-step DPR down to 1.0x if sustained high render time on Retina/integrated GPU
+      if (
+        !lowFxModeRef.current &&
+        adaptiveDprCap > 1 &&
+        (engine.phase === 'PLAYING' || engine.phase === 'FELHOUND')
+      ) {
+        if (renderMs > 13.5 || frameMs > 24) {
+          slowRenderAccumSec += clampedDt;
+          if (slowRenderAccumSec >= 2.5) {
+            adaptiveDprCap = 1;
+            diagnostics.adaptiveDprTriggered = true;
+            diagnostics.recordEvent(
+              'adaptive-dpr',
+              `Stepped canvas DPR down to 1.0x (render=${renderMs.toFixed(1)}ms)`
+            );
+            resize();
+          }
+        } else {
+          slowRenderAccumSec = Math.max(0, slowRenderAccumSec - clampedDt * 0.5);
+        }
+      }
+
+      const entityCount =
+        engine.players.length +
+        engine.projectiles.length +
+        engine.particles.length +
+        engine.meteors.length +
+        engine.lavaBalls.length;
+      diagnostics.recordFrame({
+        nowMs: now,
+        frameMs,
+        simMs,
+        renderMs,
+        simTicks,
+        phase: engine.phase,
+        entityCount,
+        latestRttMs: !isSoloRef.current && net ? net.latestRttMs : null,
+      });
 
       hudTimer += clampedDt;
-      if (hudTimer >= 0.055) {
+      if (hudTimer >= 0.1 || engine.phase !== phaseRef.current) {
         hudTimer = 0;
         refreshHudFromEngine();
       }
@@ -734,49 +887,72 @@ export default function App() {
     };
   }, [phase, refreshHudFromEngine]);
 
+  const diagnosticsOverlay = diagOpen ? (
+    <DiagnosticsModal
+      report={diagReport}
+      lowFxMode={lowFxMode}
+      onToggleLowFx={handleToggleLowFx}
+      onRefresh={() => {
+        void buildDiagnosticsSnapshot().then((rep) => setDiagReport(rep));
+      }}
+      onReset={() => {
+        diagnostics.reset();
+        netRef.current?.resetTelemetry();
+        void buildDiagnosticsSnapshot().then((rep) => setDiagReport(rep));
+      }}
+      onClose={() => setDiagOpen(false)}
+    />
+  ) : null;
+
   if (phase === 'TITLE') {
     return (
-      <TitleScreen
-        muted={muted}
-        playerName={playerName}
-        onChangePlayerName={handleChangePlayerName}
-        avatarUrl={avatarUrl}
-        onChangeAvatar={handleChangeAvatar}
-        onToggleMute={handleToggleMute}
-        onQuickBotMatch={handleQuickBotMatch}
-        onCreateLobby={handleCreateLobby}
-        onJoinLobby={handleJoinLobby}
-      />
+      <>
+        <TitleScreen
+          muted={muted}
+          playerName={playerName}
+          onChangePlayerName={handleChangePlayerName}
+          avatarUrl={avatarUrl}
+          onChangeAvatar={handleChangeAvatar}
+          onToggleMute={handleToggleMute}
+          onQuickBotMatch={handleQuickBotMatch}
+          onCreateLobby={handleCreateLobby}
+          onJoinLobby={handleJoinLobby}
+        />
+        {diagnosticsOverlay}
+      </>
     );
   }
 
   if (phase === 'LOBBY') {
     return (
-      <LobbyOverlay
-        lobbyName={lobbyName}
-        inviteUrl={buildLobbyInviteUrl(lobbyName, lobbyPassword)}
-        isHost={isHost}
-        statusText={lobbyStatus}
-        members={lobbyMembers}
-        maxPlayers={maxPlayers}
-        localPlayerId={localPlayerIdRef.current}
-        playerName={playerName}
-        onChangePlayerName={handleChangePlayerName}
-        gameMode={gameMode}
-        targetKills={targetKills}
-        matchOptions={matchOptions}
-        avatarUrl={avatarUrl}
-        onChangeAvatar={handleChangeAvatar}
-        onChangeGameMode={(m) => netRef.current?.setGameMode(m)}
-        onChangeMaxPlayers={(c) => netRef.current?.setMaxPlayers(c)}
-        onChangeTargetKills={(kills) => netRef.current?.setTargetKills(kills)}
-        onChangeMatchOptions={(opts) => netRef.current?.setMatchOptions(opts)}
-        onAddBot={() => netRef.current?.addBot()}
-        onFillAllBots={() => netRef.current?.fillAllBots()}
-        onRemoveBot={(id) => netRef.current?.removeBot(id)}
-        onStartMatch={() => netRef.current?.startMatch()}
-        onLeave={handleReturnToTitle}
-      />
+      <>
+        <LobbyOverlay
+          lobbyName={lobbyName}
+          inviteUrl={buildLobbyInviteUrl(lobbyName, lobbyPassword)}
+          isHost={isHost}
+          statusText={lobbyStatus}
+          members={lobbyMembers}
+          maxPlayers={maxPlayers}
+          localPlayerId={localPlayerIdRef.current}
+          playerName={playerName}
+          onChangePlayerName={handleChangePlayerName}
+          gameMode={gameMode}
+          targetKills={targetKills}
+          matchOptions={matchOptions}
+          avatarUrl={avatarUrl}
+          onChangeAvatar={handleChangeAvatar}
+          onChangeGameMode={(m) => netRef.current?.setGameMode(m)}
+          onChangeMaxPlayers={(c) => netRef.current?.setMaxPlayers(c)}
+          onChangeTargetKills={(kills) => netRef.current?.setTargetKills(kills)}
+          onChangeMatchOptions={(opts) => netRef.current?.setMatchOptions(opts)}
+          onAddBot={() => netRef.current?.addBot()}
+          onFillAllBots={() => netRef.current?.fillAllBots()}
+          onRemoveBot={(id) => netRef.current?.removeBot(id)}
+          onStartMatch={() => netRef.current?.startMatch()}
+          onLeave={handleReturnToTitle}
+        />
+        {diagnosticsOverlay}
+      </>
     );
   }
 
@@ -840,6 +1016,8 @@ export default function App() {
           onReturnToTitle={handleReturnToTitle}
         />
       )}
+
+      {diagnosticsOverlay}
     </div>
   );
 }

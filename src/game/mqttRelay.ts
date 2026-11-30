@@ -1,3 +1,5 @@
+import type { BrokerDiagnostic, MqttDiagnostics } from './diagnostics';
+
 /**
  * Zero-dependency MQTT v3.1.1 over WebSocket (WSS) room relay.
  * Provides instant (<200ms) serverless room discovery and an encrypted automatic
@@ -194,6 +196,7 @@ function bytesToHex(bytes: Uint8Array): string {
 
 interface WireFrame {
   e?: 1;
+  rt?: 1;
   s: string;
   iv?: string;
   ct?: string;
@@ -210,24 +213,31 @@ interface BrokerSlot {
   reconnectTimer: number | null;
   retryDelayMs: number;
   sawPeerTraffic: boolean;
+  connectSentAt: number;
+  rttMs: number | null;
 }
 
 export interface MqttRelayOptions {
   roomId: string;
   password: string;
   senderId: string;
-  onMessage: (rawJson: string, senderId: string) => void;
+  onMessage: (rawJson: string, senderId: string, byteLength: number) => void;
   onReadyChange?: (openBrokerCount: number) => void;
   onDecryptError?: () => void;
+  /** Return true when realtime frames from this sender can be skipped because a Direct P2P link exists */
+  shouldDropRealtimeFrom?: (senderId: string) => boolean;
 }
+
+const REALTIME_BACKPRESSURE_LIMIT_BYTES = 24_000;
 
 export class MqttRoomRelay {
   private readonly roomId: string;
   private readonly password: string;
   private readonly senderId: string;
-  private readonly onMessage: (rawJson: string, senderId: string) => void;
+  private readonly onMessage: (rawJson: string, senderId: string, byteLength: number) => void;
   private readonly onReadyChange?: (openBrokerCount: number) => void;
   private readonly onDecryptError?: () => void;
+  private readonly shouldDropRealtimeFrom?: (senderId: string) => boolean;
 
   private topic = '';
   private aesKey: CryptoKey | null = null;
@@ -238,6 +248,14 @@ export class MqttRoomRelay {
   private lastReadyCount = -1;
   private pendingOutbox: Array<{ json: string; redundant: boolean }> = [];
 
+  private txPackets = 0;
+  private rxPackets = 0;
+  private txBytes = 0;
+  private rxBytes = 0;
+  private droppedBackpressure = 0;
+  private droppedDirectDupes = 0;
+  private decryptErrors = 0;
+
   constructor(options: MqttRelayOptions) {
     this.roomId = options.roomId;
     this.password = options.password;
@@ -245,6 +263,7 @@ export class MqttRoomRelay {
     this.onMessage = options.onMessage;
     this.onReadyChange = options.onReadyChange;
     this.onDecryptError = options.onDecryptError;
+    this.shouldDropRealtimeFrom = options.shouldDropRealtimeFrom;
 
     this.readyPromise = this.initCryptoAndConnect();
   }
@@ -255,6 +274,31 @@ export class MqttRoomRelay {
       if (s.subscribed && s.ws && s.ws.readyState === WebSocket.OPEN) count++;
     }
     return count;
+  }
+
+  public getDiagnostics(): MqttDiagnostics {
+    const selected = this.pickTargetSlots(false)[0] ?? null;
+    const brokers: BrokerDiagnostic[] = this.slots.map((s) => ({
+      url: s.url,
+      connected: Boolean(s.ws && s.ws.readyState === WebSocket.OPEN),
+      subscribed: s.subscribed,
+      rttMs: s.rttMs,
+      bufferedAmount: s.ws ? s.ws.bufferedAmount : 0,
+      sawPeerTraffic: s.sawPeerTraffic,
+      isSelected: selected === s,
+    }));
+    return {
+      openBrokers: this.openBrokerCount,
+      selectedBroker: selected?.url ?? null,
+      brokers,
+      txPackets: this.txPackets,
+      rxPackets: this.rxPackets,
+      txBytes: this.txBytes,
+      rxBytes: this.rxBytes,
+      droppedBackpressure: this.droppedBackpressure,
+      droppedDirectDupes: this.droppedDirectDupes,
+      decryptErrors: this.decryptErrors,
+    };
   }
 
   public async publish(jsonPayload: string, redundant: boolean): Promise<void> {
@@ -321,6 +365,8 @@ export class MqttRoomRelay {
       reconnectTimer: null,
       retryDelayMs: 2000,
       sawPeerTraffic: false,
+      connectSentAt: 0,
+      rttMs: null,
     }));
 
     for (const slot of this.slots) {
@@ -356,6 +402,7 @@ export class MqttRoomRelay {
     ws.onopen = () => {
       if (this.closed || slot.ws !== ws) return;
       const cid = `wc${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+      slot.connectSentAt = performance.now();
       try {
         ws.send(buildConnectPacket(cid));
       } catch {
@@ -376,6 +423,9 @@ export class MqttRoomRelay {
       for (const pkt of packets) {
         if (pkt.type === 'CONNACK') {
           if (pkt.returnCode === 0) {
+            if (slot.connectSentAt > 0) {
+              slot.rttMs = Math.round(performance.now() - slot.connectSentAt);
+            }
             try {
               ws.send(buildSubscribePacket(1, this.topic));
             } catch {
@@ -390,6 +440,7 @@ export class MqttRoomRelay {
           if (slot.pingTimer === null) {
             slot.pingTimer = globalThis.setInterval(() => {
               if (slot.ws && slot.ws.readyState === WebSocket.OPEN) {
+                slot.connectSentAt = performance.now();
                 try {
                   slot.ws.send(PKT_PINGREQ);
                 } catch {
@@ -400,6 +451,10 @@ export class MqttRoomRelay {
           }
           this.notifyReadyCount();
           this.flushOutbox();
+        } else if (pkt.type === 'PINGRESP') {
+          if (slot.connectSentAt > 0) {
+            slot.rttMs = Math.round(performance.now() - slot.connectSentAt);
+          }
         } else if (pkt.type === 'PUBLISH') {
           void this.handleIncomingFrame(slot, pkt.payload);
         }
@@ -478,15 +533,28 @@ export class MqttRoomRelay {
     if (active.length === 0) return [];
     if (redundant) return active;
 
-    // Prefer a broker where we have already observed peer messages; otherwise send to first 2 active
-    const observed = active.find((s) => s.sawPeerTraffic);
-    if (observed) return [observed];
-    return active.slice(0, 2);
+    // Pick the lowest-latency broker where we have observed peer traffic; otherwise fastest active
+    const byRtt = (a: BrokerSlot, b: BrokerSlot) =>
+      (a.rttMs ?? 9999) - (b.rttMs ?? 9999);
+    const observed = active.filter((s) => s.sawPeerTraffic).sort(byRtt);
+    if (observed.length > 0) return [observed[0]];
+    return [...active].sort(byRtt).slice(0, 1);
   }
 
   private async sendEncrypted(jsonPayload: string, redundant: boolean): Promise<void> {
     const targets = this.pickTargetSlots(redundant);
     if (targets.length === 0) return;
+
+    // Drop stale realtime frames if WebSocket send buffer is congested (prevents TCP bufferbloat lag)
+    if (!redundant) {
+      const uncongested = targets.filter(
+        (s) => s.ws && s.ws.bufferedAmount < REALTIME_BACKPRESSURE_LIMIT_BYTES
+      );
+      if (uncongested.length === 0) {
+        this.droppedBackpressure++;
+        return;
+      }
+    }
 
     let wireStr: string;
     if (this.aesKey && typeof crypto !== 'undefined' && crypto.subtle) {
@@ -499,6 +567,7 @@ export class MqttRoomRelay {
         );
         const frame: WireFrame = {
           e: 1,
+          ...(redundant ? {} : { rt: 1 as const }),
           s: this.senderId,
           iv: bytesToBase64(iv),
           ct: bytesToBase64(new Uint8Array(cipherBuf)),
@@ -509,6 +578,7 @@ export class MqttRoomRelay {
       }
     } else {
       const frame: WireFrame = {
+        ...(redundant ? {} : { rt: 1 as const }),
         s: this.senderId,
         p: jsonPayload,
         kh: this.keyTag,
@@ -520,8 +590,14 @@ export class MqttRoomRelay {
     const pkt = buildPublishPacket(this.topic, textEncoder.encode(wireStr));
     for (const slot of targets) {
       if (slot.ws && slot.ws.readyState === WebSocket.OPEN) {
+        if (!redundant && slot.ws.bufferedAmount >= REALTIME_BACKPRESSURE_LIMIT_BYTES) {
+          this.droppedBackpressure++;
+          continue;
+        }
         try {
           slot.ws.send(pkt);
+          this.txPackets++;
+          this.txBytes += pkt.byteLength;
         } catch {
           // Ignore transient send errors
         }
@@ -540,6 +616,12 @@ export class MqttRoomRelay {
       return;
     }
 
+    // Skip expensive AES-GCM decryption on duplicate realtime frames from peers already on Direct P2P!
+    if (frame.rt === 1 && this.shouldDropRealtimeFrom?.(frame.s)) {
+      this.droppedDirectDupes++;
+      return;
+    }
+
     if (frame.e === 1 && typeof frame.iv === 'string' && typeof frame.ct === 'string') {
       if (!this.aesKey || typeof crypto === 'undefined' || !crypto.subtle) return;
       try {
@@ -555,8 +637,12 @@ export class MqttRoomRelay {
           ctCopy.buffer
         );
         slot.sawPeerTraffic = true;
-        this.onMessage(textDecoder.decode(plainBuf), frame.s);
+        this.rxPackets++;
+        this.rxBytes += raw.length;
+        const decoded = textDecoder.decode(plainBuf);
+        this.onMessage(decoded, frame.s, decoded.length);
       } catch {
+        this.decryptErrors++;
         this.onDecryptError?.();
       }
       return;
@@ -564,11 +650,14 @@ export class MqttRoomRelay {
 
     if (typeof frame.p === 'string') {
       if (frame.kh && frame.kh !== this.keyTag) {
+        this.decryptErrors++;
         this.onDecryptError?.();
         return;
       }
       slot.sawPeerTraffic = true;
-      this.onMessage(frame.p, frame.s);
+      this.rxPackets++;
+      this.rxBytes += raw.length;
+      this.onMessage(frame.p, frame.s, frame.p.length);
     }
   }
 }

@@ -1,4 +1,5 @@
 import { BotController } from './ai';
+import { diagnostics } from './diagnostics';
 import {
   ALL_TOGGLEABLE_MODIFIERS,
   ARENA_INITIAL_RADIUS,
@@ -194,6 +195,10 @@ export class WarlockEngine {
 
   // Input management & Host fairness input buffer (2-frame delay in P2P host mode)
   private remoteInputs = new Map<string, PlayerInput>();
+  private remoteLatchedActions = new Map<
+    string,
+    { fire: boolean; dash: boolean; shield: boolean; skill: boolean }
+  >();
   private hostInputQueue: PlayerInput[] = [];
   public hostInputDelayFrames = 0;
 
@@ -207,6 +212,8 @@ export class WarlockEngine {
   private pendingSoundCues: SoundCue[] = [];
   private lavaSoundAccum = new Map<string, number>();
   private avatarMap = new Map<string, string>();
+  private remoteSinceSnapSec = 0;
+  private lastRemoteLocalId = '';
 
   public isRemoteClient = false;
 
@@ -873,6 +880,20 @@ export class WarlockEngine {
 
   public setRemoteInput(playerId: string, input: PlayerInput): void {
     this.remoteInputs.set(playerId, input);
+    if (input.fire || input.dash || input.shield || input.skill) {
+      const prev = this.remoteLatchedActions.get(playerId) ?? {
+        fire: false,
+        dash: false,
+        shield: false,
+        skill: false,
+      };
+      this.remoteLatchedActions.set(playerId, {
+        fire: prev.fire || input.fire,
+        dash: prev.dash || input.dash,
+        shield: prev.shield || input.shield,
+        skill: prev.skill || input.skill,
+      });
+    }
   }
 
   public purchaseUpgrade(playerId: string, key: UpgradeKey): boolean {
@@ -924,6 +945,8 @@ export class WarlockEngine {
     this.updateVisualFx(FIXED_DT);
 
     if (this.isRemoteClient) {
+      this.lastRemoteLocalId = localPlayerId;
+      this.stepRemoteClient(FIXED_DT);
       return;
     }
 
@@ -3794,18 +3817,100 @@ export class WarlockEngine {
         this.hasModifier('felhound_arena')
       );
     }
-    return (
-      this.remoteInputs.get(p.id) ?? {
-        moveX: 0,
-        moveY: 0,
-        aimX: 0,
-        aimY: 0,
-        fire: false,
-        dash: false,
-        shield: false,
-        skill: false,
+    const base = this.remoteInputs.get(p.id) ?? {
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      fire: false,
+      dash: false,
+      shield: false,
+      skill: false,
+    };
+    const latched = this.remoteLatchedActions.get(p.id);
+    if (latched) {
+      this.remoteLatchedActions.delete(p.id);
+      return {
+        ...base,
+        fire: base.fire || latched.fire,
+        dash: base.dash || latched.dash,
+        shield: base.shield || latched.shield,
+        skill: base.skill || latched.skill,
+      };
+    }
+    return base;
+  }
+
+  /**
+   * Lightweight dead-reckoning on remote clients between 20–30Hz host snapshots so
+   * players, projectiles, felhound, and hazards glide smoothly at 60–144 FPS.
+   */
+  private stepRemoteClient(dt: number): void {
+    if (this.phase !== 'PLAYING' && this.phase !== 'FELHOUND') return;
+    if (this.countdownTimer > 0) {
+      this.countdownTimer = Math.max(0, this.countdownTimer - dt);
+      return;
+    }
+    // Cap extrapolation window so entities never run away during a network pause
+    if (this.remoteSinceSnapSec >= 0.14) return;
+    const stepDt = Math.min(dt, 0.14 - this.remoteSinceSnapSec);
+    this.remoteSinceSnapSec += stepDt;
+
+    for (const p of this.players) {
+      if (!p.alive) continue;
+      p.x += p.vx * stepDt;
+      p.y += p.vy * stepDt;
+      p.fireballCd = Math.max(0, p.fireballCd - stepDt);
+      p.dashCd = Math.max(0, p.dashCd - stepDt);
+      p.shieldCd = Math.max(0, p.shieldCd - stepDt);
+      p.skillCd = Math.max(0, p.skillCd - stepDt);
+      p.dashTimer = Math.max(0, p.dashTimer - stepDt);
+      p.shieldTimer = Math.max(0, p.shieldTimer - stepDt);
+      p.stealthTimer = Math.max(0, p.stealthTimer - stepDt);
+      p.iceBlockTimer = Math.max(0, p.iceBlockTimer - stepDt);
+      p.rootedTimer = Math.max(0, p.rootedTimer - stepDt);
+      p.invulnTimer = Math.max(0, p.invulnTimer - stepDt);
+      p.hitFlashTimer = Math.max(0, p.hitFlashTimer - stepDt);
+      p.castRecoilTimer = Math.max(0, p.castRecoilTimer - stepDt);
+      for (let i = p.afterimages.length - 1; i >= 0; i--) {
+        p.afterimages[i].alpha -= stepDt * 2.8;
+        if (p.afterimages[i].alpha <= 0) p.afterimages.splice(i, 1);
       }
-    );
+    }
+
+    for (const pr of this.projectiles) {
+      pr.x += pr.vx * stepDt;
+      pr.y += pr.vy * stepDt;
+      pr.age += stepDt;
+    }
+
+    for (const lb of this.lavaBalls) {
+      lb.x += lb.vx * stepDt;
+      lb.y += lb.vy * stepDt;
+    }
+
+    for (const m of this.meteors) {
+      m.timer = Math.max(0, m.timer - stepDt);
+    }
+
+    if (this.felhound) {
+      this.felhound.x += this.felhound.vx * stepDt;
+      this.felhound.y += this.felhound.vy * stepDt;
+      this.felhound.stridePhase += stepDt * (this.felhound.speed / 26);
+    }
+
+    if (this.ball) {
+      if (this.ball.holderId) {
+        const holder = this.players.find((pl) => pl.id === this.ball!.holderId && pl.alive);
+        if (holder) {
+          this.ball.x = holder.x + Math.cos(holder.aimAngle) * 20;
+          this.ball.y = holder.y + Math.sin(holder.aimAngle) * 20;
+        }
+      } else {
+        this.ball.x += this.ball.vx * stepDt;
+        this.ball.y += this.ball.vy * stepDt;
+      }
+    }
   }
 
   private spawnBurst(x: number, y: number, count: number, color: string, speed: number, radius: number): void {
@@ -3922,7 +4027,8 @@ export class WarlockEngine {
       countdownTimer: Math.round(this.countdownTimer * 100) / 100,
       bannerText: this.bannerText,
       bannerSubtext: this.bannerSubtext,
-      roundSummary: this.roundSummary,
+      roundSummary:
+        this.phase === 'SHOP' || this.phase === 'MATCH_OVER' ? this.roundSummary : null,
       matchWinnerId: this.matchWinnerId,
       players: this.players.map((p) => ({
         id: p.id,
@@ -4053,12 +4159,14 @@ export class WarlockEngine {
             speed: Math.round(this.ball.speed),
           }
         : null,
-      killFeed: this.killFeed,
+      killFeed: this.killFeed.slice(0, 4),
       soundCues,
     };
   }
 
   public applySnapshot(snap: NetworkSnapshot): SoundCue[] {
+    const phaseChanged = this.phase !== snap.phase || this.roundNumber !== snap.roundNumber;
+    this.remoteSinceSnapSec = 0;
     this.tick = snap.tick;
     this.gameMode = snap.gameMode ?? 'warlock';
     this.maxPlayers = snap.maxPlayers ?? 4;
@@ -4079,7 +4187,9 @@ export class WarlockEngine {
     this.countdownTimer = snap.countdownTimer;
     this.bannerText = snap.bannerText;
     this.bannerSubtext = snap.bannerSubtext;
-    this.roundSummary = snap.roundSummary;
+    if (snap.roundSummary !== null || snap.phase === 'SHOP' || snap.phase === 'MATCH_OVER') {
+      this.roundSummary = snap.roundSummary;
+    }
     this.matchWinnerId = snap.matchWinnerId;
     this.killFeed = snap.killFeed;
 
@@ -4090,8 +4200,25 @@ export class WarlockEngine {
       if (sp.dashTimer > 0 && this.tick % 2 === 0) {
         afterimages.push({ x: sp.x, y: sp.y, alpha: 0.5 });
       }
+      // Smooth minor dead-reckoning drift; hard-snap teleports (Blink/respawn) & round changes
+      let x = sp.x;
+      let y = sp.y;
+      if (!phaseChanged && prev && prev.alive && sp.alive) {
+        const dx = sp.x - prev.x;
+        const dy = sp.y - prev.y;
+        const err = Math.hypot(dx, dy);
+        if (sp.id === this.lastRemoteLocalId) {
+          diagnostics.recordInterpCorrection(err);
+        }
+        if (err > 0.35 && err < 85) {
+          x = prev.x + dx * 0.55;
+          y = prev.y + dy * 0.55;
+        }
+      }
       return {
         ...sp,
+        x,
+        y,
         wins: sp.wins ?? 0,
         radius: PLAYER_RADIUS,
         dashDirX: Math.cos(sp.aimAngle),
@@ -4102,19 +4229,31 @@ export class WarlockEngine {
         lastDamagedTimer: 0,
         deathTime: -1,
         avatarUrl: this.avatarMap.get(sp.id) ?? prev?.avatarUrl,
-        afterimages: afterimages.filter((a) => a.alpha > 0.05).map((a) => ({ ...a, alpha: a.alpha - 0.08 })),
+        afterimages: afterimages.filter((a) => a.alpha > 0.05),
       };
     });
 
     const prevProjById = new Map(this.projectiles.map((p) => [p.id, p]));
     this.projectiles = snap.projectiles.map((spr) => {
       const prev = prevProjById.get(spr.id);
+      let x = spr.x;
+      let y = spr.y;
+      if (!phaseChanged && prev) {
+        const dx = spr.x - prev.x;
+        const dy = spr.y - prev.y;
+        if (dx * dx + dy * dy < 55 * 55) {
+          x = prev.x + dx * 0.65;
+          y = prev.y + dy * 0.65;
+        }
+      }
       const trail = prev
-        ? [...prev.trail, { x: spr.x, y: spr.y, r: spr.radius }]
-        : [{ x: spr.x, y: spr.y, r: spr.radius }];
+        ? [...prev.trail, { x, y, r: spr.radius }]
+        : [{ x, y, r: spr.radius }];
       if (trail.length > (spr.supercharged ? 12 : 8)) trail.shift();
       return {
         ...spr,
+        x,
+        y,
         age: spr.age ?? 0,
         maxAge: spr.maxAge ?? (spr.kind === 'root_orb' ? ROOT_ORB_MAX_AGE : FIREBALL_MAX_AGE),
         trail,
@@ -4127,7 +4266,21 @@ export class WarlockEngine {
     this.rootZones = (snap.rootZones ?? []).map((rz) => ({ ...rz }));
     this.bushes = (snap.bushes ?? []).map((b) => ({ ...b }));
 
-    this.felhound = snap.felhound ? { ...snap.felhound } : null;
+    if (snap.felhound) {
+      let fx = snap.felhound.x;
+      let fy = snap.felhound.y;
+      if (!phaseChanged && this.felhound) {
+        const dx = snap.felhound.x - this.felhound.x;
+        const dy = snap.felhound.y - this.felhound.y;
+        if (dx * dx + dy * dy < 95 * 95) {
+          fx = this.felhound.x + dx * 0.58;
+          fy = this.felhound.y + dy * 0.58;
+        }
+      }
+      this.felhound = { ...snap.felhound, x: fx, y: fy };
+    } else {
+      this.felhound = null;
+    }
 
     if (snap.ball) {
       const prevTrail = this.ball && !snap.ball.holderId ? this.ball.trail : [];

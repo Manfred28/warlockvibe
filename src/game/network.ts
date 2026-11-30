@@ -9,6 +9,12 @@ import {
   MAX_PLAYERS,
   PLAYER_PALETTES,
 } from './constants';
+import {
+  diagnostics,
+  type NetworkDiagnosticsSnapshot,
+  type StatSummary,
+  type WebRtcPeerStat,
+} from './diagnostics';
 import { MqttRoomRelay } from './mqttRelay';
 import {
   GameMode,
@@ -20,6 +26,25 @@ import {
   SkillKey,
   UpgradeKey,
 } from './types';
+
+function summarizeNumbers(values: number[], totalCount: number, lastVal: number): StatSummary {
+  if (values.length === 0) {
+    return { count: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0, last: 0 };
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  let sum = 0;
+  for (let i = 0; i < sorted.length; i++) sum += sorted[i];
+  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
+  return {
+    count: totalCount,
+    avg: Math.round((sum / sorted.length) * 10) / 10,
+    p50: Math.round(at(0.5) * 10) / 10,
+    p95: Math.round(at(0.95) * 10) / 10,
+    p99: Math.round(at(0.99) * 10) / 10,
+    max: Math.round(sorted[sorted.length - 1] * 10) / 10,
+    last: Math.round(lastVal * 10) / 10,
+  };
+}
 
 export interface LobbySyncPayload {
   members: LobbyMember[];
@@ -154,6 +179,8 @@ export class P2PNetworkManager {
   private actPing: MessageAction<JsonValue> | null = null;
 
   private peerIdMap = new Map<string, string>(); // trystero peerId -> player localId
+  private playerToRtcPeerId = new Map<string, string>(); // player localId -> trystero peerId
+  private peerTransport = new Map<string, TransportSource>(); // player localId -> last observed transport
   private directPeerIds = new Set<string>(); // playerIds reachable via WebRTC or BroadcastChannel
   private peerLastSeen = new Map<string, number>(); // playerId -> timestamp ms
   private seenControlSeqs = new Map<string, Set<number>>(); // senderId -> recent control seqs
@@ -164,7 +191,33 @@ export class P2PNetworkManager {
   private matchStarted = false;
   private lastMqttSnapAt = 0;
   private lastMqttInputAt = 0;
+  private lastRtcInputAt = 0;
+  private lastSentInputSig = { moveX: 0, moveY: 0, aimX: 0, aimY: 0 };
   private lastDecryptWarnAt = 0;
+
+  // Diagnostics & RTT telemetry
+  private rttSamples: number[] = [];
+  private rttTotalCount = 0;
+  private lastRttMs: number | null = null;
+  private jitterMs = 0;
+  private txSnapCount = 0;
+  private rxSnapCount = 0;
+  private txInputCount = 0;
+  private rxInputCount = 0;
+  private snapSeqGaps = 0;
+  private inputSeqGaps = 0;
+  private snapBytesSamples: number[] = [];
+  private snapBytesTotalCount = 0;
+  private lastSnapBytes = 0;
+  private snapGapSamples: number[] = [];
+  private snapGapTotalCount = 0;
+  private lastSnapArrivalAt = 0;
+  private lastSnapGapMs = 0;
+  private rateWindowStart = performance.now();
+  private windowSnapCount = 0;
+  private windowInputCount = 0;
+  private snapRateHz = 0;
+  private inputRateHz = 0;
 
   private announceInterval: number | null = null;
   private hostHeartbeatInterval: number | null = null;
@@ -181,6 +234,166 @@ export class P2PNetworkManager {
   constructor(callbacks: NetworkCallbacks) {
     this.callbacks = callbacks;
     this.localId = `p-${Math.random().toString(36).slice(2, 9)}`;
+  }
+
+  public get latestRttMs(): number | null {
+    return this.lastRttMs;
+  }
+
+  public resetTelemetry(): void {
+    this.rttSamples = [];
+    this.rttTotalCount = 0;
+    this.lastRttMs = null;
+    this.jitterMs = 0;
+    this.txSnapCount = 0;
+    this.rxSnapCount = 0;
+    this.txInputCount = 0;
+    this.rxInputCount = 0;
+    this.snapSeqGaps = 0;
+    this.inputSeqGaps = 0;
+    this.snapBytesSamples = [];
+    this.snapBytesTotalCount = 0;
+    this.lastSnapBytes = 0;
+    this.snapGapSamples = [];
+    this.snapGapTotalCount = 0;
+    this.lastSnapArrivalAt = 0;
+    this.lastSnapGapMs = 0;
+    this.rateWindowStart = performance.now();
+    this.windowSnapCount = 0;
+    this.windowInputCount = 0;
+    this.snapRateHz = 0;
+    this.inputRateHz = 0;
+  }
+
+  public async getDiagnosticsAsync(): Promise<NetworkDiagnosticsSnapshot> {
+    const remoteHumans = this.members.filter((m) => !m.isBot && m.id !== this.localId);
+    const now = Date.now();
+    const peerTransports = remoteHumans.map((m) => {
+      const lastSeen = this.peerLastSeen.get(m.id);
+      const t: 'bc' | 'rtc' | 'mqtt' | 'none' = this.directPeerIds.has(m.id)
+        ? this.peerTransport.get(m.id) === 'bc'
+          ? 'bc'
+          : 'rtc'
+        : this.peerTransport.get(m.id) ?? 'none';
+      return {
+        playerId: m.id,
+        name: m.name,
+        transport: t,
+        lastSeenAgoMs: lastSeen ? Math.max(0, now - lastSeen) : null,
+      };
+    });
+
+    const directPeerCount = peerTransports.filter(
+      (p) => p.transport === 'rtc' || p.transport === 'bc'
+    ).length;
+    const relayOnlyPeerCount = peerTransports.filter((p) => p.transport === 'mqtt').length;
+
+    const webrtcPeers: WebRtcPeerStat[] = [];
+    if (this.room) {
+      const peersMap = this.room.getPeers();
+      for (const [rtcPeerId, info] of Object.entries(peersMap)) {
+        const playerId = this.peerIdMap.get(rtcPeerId) ?? null;
+        const member = playerId ? this.members.find((m) => m.id === playerId) : null;
+        const pc = info.connection;
+        const stat: WebRtcPeerStat = {
+          peerId: rtcPeerId,
+          playerId,
+          playerName: member?.name ?? null,
+          connectionState: pc ? pc.connectionState : 'none',
+          iceConnectionState: pc ? pc.iceConnectionState : 'none',
+          direct: info.direct,
+          hops: info.hops,
+          localCandidateType: null,
+          remoteCandidateType: null,
+          protocol: null,
+          currentRttMs: null,
+          bytesSent: null,
+          bytesReceived: null,
+          packetsLost: null,
+        };
+
+        if (pc && typeof pc.getStats === 'function') {
+          try {
+            const report = await pc.getStats();
+            let activePair: Record<string, unknown> | null = null;
+            const candidates = new Map<string, Record<string, unknown>>();
+            report.forEach((entry) => {
+              const rec = entry as unknown as Record<string, unknown>;
+              if (rec.type === 'local-candidate' || rec.type === 'remote-candidate') {
+                candidates.set(String(rec.id), rec);
+              } else if (
+                rec.type === 'candidate-pair' &&
+                (rec.state === 'succeeded' || rec.nominated === true)
+              ) {
+                if (!activePair || rec.nominated === true) {
+                  activePair = rec;
+                }
+              } else if (rec.type === 'data-channel') {
+                if (typeof rec.bytesSent === 'number') {
+                  stat.bytesSent = (stat.bytesSent ?? 0) + rec.bytesSent;
+                }
+                if (typeof rec.bytesReceived === 'number') {
+                  stat.bytesReceived = (stat.bytesReceived ?? 0) + rec.bytesReceived;
+                }
+              }
+            });
+            if (activePair) {
+              const pair = activePair as Record<string, unknown>;
+              const localCand = candidates.get(String(pair.localCandidateId ?? ''));
+              const remoteCand = candidates.get(String(pair.remoteCandidateId ?? ''));
+              stat.localCandidateType = localCand ? String(localCand.candidateType ?? '') || null : null;
+              stat.remoteCandidateType = remoteCand ? String(remoteCand.candidateType ?? '') || null : null;
+              stat.protocol = localCand ? String(localCand.protocol ?? '') || null : null;
+              if (typeof pair.currentRoundTripTime === 'number') {
+                stat.currentRttMs = Math.round(pair.currentRoundTripTime * 1000 * 10) / 10;
+              }
+              if (typeof pair.bytesSent === 'number' && stat.bytesSent === null) {
+                stat.bytesSent = pair.bytesSent;
+              }
+              if (typeof pair.bytesReceived === 'number' && stat.bytesReceived === null) {
+                stat.bytesReceived = pair.bytesReceived;
+              }
+            }
+          } catch {
+            // Ignore transient getStats failures
+          }
+        }
+        webrtcPeers.push(stat);
+      }
+    }
+
+    return {
+      role: this.isHost ? 'host' : 'guest',
+      lobbyName: this.lobbyName,
+      localId: this.localId,
+      hostId: this.hostId,
+      humanCount: this.members.filter((m) => !m.isBot).length,
+      directPeerCount,
+      relayOnlyPeerCount,
+      peerTransports,
+      rttMs: summarizeNumbers(this.rttSamples, this.rttTotalCount, this.lastRttMs ?? 0),
+      jitterMs: Math.round(this.jitterMs * 10) / 10,
+      txSnapCount: this.txSnapCount,
+      rxSnapCount: this.rxSnapCount,
+      txInputCount: this.txInputCount,
+      rxInputCount: this.rxInputCount,
+      snapSeqGaps: this.snapSeqGaps,
+      inputSeqGaps: this.inputSeqGaps,
+      snapBytes: summarizeNumbers(
+        this.snapBytesSamples,
+        this.snapBytesTotalCount,
+        this.lastSnapBytes
+      ),
+      snapInterArrivalMs: summarizeNumbers(
+        this.snapGapSamples,
+        this.snapGapTotalCount,
+        this.lastSnapGapMs
+      ),
+      snapRateHz: this.snapRateHz,
+      inputRateHz: this.inputRateHz,
+      mqtt: this.mqtt ? this.mqtt.getDiagnostics() : null,
+      webrtcPeers,
+    };
   }
 
   public connect(options: {
@@ -258,17 +471,19 @@ export class P2PNetworkManager {
       roomId,
       password: pwd || 'warlock-open',
       senderId: this.localId,
-      onMessage: (rawJson) => {
+      shouldDropRealtimeFrom: (senderId) => this.directPeerIds.has(senderId),
+      onMessage: (rawJson, _senderId, byteLength) => {
         try {
           const env = JSON.parse(rawJson) as WireEnvelope;
           if (!env || typeof env.ch !== 'string' || typeof env.s !== 'string') return;
           if (env.s === this.localId) return;
-          this.receiveEnvelope(env, 'mqtt');
+          this.receiveEnvelope(env, 'mqtt', byteLength);
         } catch {
           // Ignore malformed relay payloads
         }
       },
       onReadyChange: (openCount) => {
+        diagnostics.recordEvent('mqtt-brokers', `${openCount}/3 subscribed`);
         if (openCount > 0) {
           if (this.isHost) {
             this.broadcastLobby(false);
@@ -330,8 +545,14 @@ export class P2PNetworkManager {
           const env = data as unknown as WireEnvelope;
           if (env && typeof env === 'object' && typeof env.s === 'string' && typeof env.seq === 'number') {
             this.peerIdMap.set(ctx.peerId, env.s);
+            this.playerToRtcPeerId.set(env.s, ctx.peerId);
+            if (!this.directPeerIds.has(env.s)) {
+              diagnostics.recordEvent('rtc-direct', `Direct WebRTC active with ${env.s}`);
+            }
             this.directPeerIds.add(env.s);
-            this.receiveEnvelope(env, 'rtc');
+            const approxBytes =
+              ch === 'snap' && this.rxSnapCount % 20 === 0 ? JSON.stringify(env.d).length : 0;
+            this.receiveEnvelope(env, 'rtc', approxBytes);
           } else {
             // Fallback for unexpected raw payloads
             const mappedId = this.peerIdMap.get(ctx.peerId) || ctx.peerId;
@@ -355,6 +576,7 @@ export class P2PNetworkManager {
 
       this.room.onPeerJoin(({ peerId }) => {
         this.connected = true;
+        diagnostics.recordEvent('rtc-join', `WebRTC peer joined (${peerId.slice(0, 6)})`);
         const sendJoinSync = () => {
           if (!this.room) return;
           if (!this.isHost) {
@@ -378,13 +600,14 @@ export class P2PNetworkManager {
         // Follow-up sync beats Trystero's hsready activation race window between peers
         window.setTimeout(sendJoinSync, 400);
         this.updateStatusDisplay();
-        void peerId;
       });
 
       this.room.onPeerLeave(({ peerId }) => {
         const playerId = this.peerIdMap.get(peerId);
         this.peerIdMap.delete(peerId);
+        diagnostics.recordEvent('rtc-leave', `WebRTC peer left (${playerId ?? peerId.slice(0, 6)})`);
         if (playerId) {
+          this.playerToRtcPeerId.delete(playerId);
           this.directPeerIds.delete(playerId);
           // Only drop immediately if they aren't still actively talking over the WSS relay
           const lastSeen = this.peerLastSeen.get(playerId) ?? 0;
@@ -396,6 +619,7 @@ export class P2PNetworkManager {
       });
 
       this.room.onError((err) => {
+        diagnostics.recordEvent('rtc-error', `${err.code}: ${err.message ?? ''}`.slice(0, 80));
         if (err.code === 'decrypt-failed') {
           this.callbacks.onStatusChange('Password mismatch detected with a peer');
         } else if (err.code === 'room-full') {
@@ -414,14 +638,14 @@ export class P2PNetworkManager {
     };
     window.addEventListener('beforeunload', this.beforeUnloadHandler);
 
-    // Periodic guest hello (until admitted by host) & lightweight keepalive
+    // Periodic guest hello (until admitted by host) & lightweight RTT ping over active transport
     this.announceInterval = window.setInterval(() => {
       if (!this.isHost) {
         const admitted = Boolean(this.hostId) && this.members.some((m) => m.id === this.localId);
         if (!admitted) {
           this.sendGuestHello();
         } else {
-          this.sendControl('ping', { playerId: this.localId });
+          this.sendPingToHost();
         }
       }
     }, 1500);
@@ -586,20 +810,41 @@ export class P2PNetworkManager {
 
   public sendInput(input: PlayerInput): void {
     if (this.isHost) return;
+    const moveX = Math.round(input.moveX * 100) / 100;
+    const moveY = Math.round(input.moveY * 100) / 100;
+    const aimX = Math.round(input.aimX);
+    const aimY = Math.round(input.aimY);
+    const hasActionTrigger = input.fire || input.dash || input.shield || input.skill;
+
+    const prev = this.lastSentInputSig;
+    const moveChanged = moveX !== prev.moveX || moveY !== prev.moveY;
+    const aimDeltaSq = (aimX - prev.aimX) * (aimX - prev.aimX) + (aimY - prev.aimY) * (aimY - prev.aimY);
+    const now = performance.now();
+
+    // Send immediately on any action or movement change; otherwise cap steady-state to ~30Hz (32ms)
+    if (!hasActionTrigger && !moveChanged && (aimDeltaSq <= 16 ? now - this.lastRtcInputAt < 90 : now - this.lastRtcInputAt < 32)) {
+      return;
+    }
+
+    this.lastRtcInputAt = now;
+    this.lastSentInputSig = { moveX, moveY, aimX, aimY };
+    this.txInputCount++;
+    this.recordRateTick(false);
+
     const payload = {
       playerId: this.localId,
-      moveX: Math.round(input.moveX * 100) / 100,
-      moveY: Math.round(input.moveY * 100) / 100,
-      aimX: Math.round(input.aimX),
-      aimY: Math.round(input.aimY),
+      moveX,
+      moveY,
+      aimX,
+      aimY,
       fire: input.fire,
       dash: input.dash,
       shield: input.shield,
       skill: input.skill,
     };
     const hostHasDirect = Boolean(this.hostId && this.directPeerIds.has(this.hostId));
-    const hasActionTrigger = input.fire || input.dash || input.shield || input.skill;
-    this.sendRealtime('input', payload, !hostHasDirect, hasActionTrigger);
+    const hostRtcTarget = this.hostId ? this.playerToRtcPeerId.get(this.hostId) : undefined;
+    this.sendRealtime('input', payload, !hostHasDirect, hasActionTrigger || moveChanged, hostRtcTarget);
   }
 
   public sendSnapshot(snap: NetworkSnapshot): void {
@@ -608,22 +853,24 @@ export class P2PNetworkManager {
       (m) => !m.isBot && m.id !== this.localId && !this.directPeerIds.has(m.id)
     );
     const hasUrgentEvent = (snap.soundCues?.length ?? 0) > 0;
+    this.txSnapCount++;
+    this.recordRateTick(true);
     this.sendRealtime('snap', snap, needsRelay, hasUrgentEvent);
   }
 
   public sendShopBuy(key: UpgradeKey): void {
     if (this.isHost) return;
-    this.sendControl('buy', { playerId: this.localId, key });
+    this.sendControl('buy', { playerId: this.localId, key }, this.getHostRtcTarget());
   }
 
   public sendShopReady(ready: boolean): void {
     if (this.isHost) return;
-    this.sendControl('ready', { playerId: this.localId, ready });
+    this.sendControl('ready', { playerId: this.localId, ready }, this.getHostRtcTarget());
   }
 
   public sendSkillSelect(skill: SkillKey): void {
     if (this.isHost) return;
-    this.sendControl('skill', { playerId: this.localId, skill });
+    this.sendControl('skill', { playerId: this.localId, skill }, this.getHostRtcTarget());
   }
 
   public disconnect(): void {
@@ -667,14 +914,59 @@ export class P2PNetworkManager {
     this.actPing = null;
 
     this.peerIdMap.clear();
+    this.playerToRtcPeerId.clear();
+    this.peerTransport.clear();
     this.directPeerIds.clear();
     this.peerLastSeen.clear();
     this.seenControlSeqs.clear();
     this.lastStreamSeq.clear();
     this.avatarBuffers.clear();
+    this.resetTelemetry();
     this.connected = false;
     this.matchStarted = false;
     this.hostId = '';
+  }
+
+  private getHostRtcTarget(): string | undefined {
+    return this.hostId ? this.playerToRtcPeerId.get(this.hostId) : undefined;
+  }
+
+  private recordRateTick(isSnap: boolean): void {
+    if (isSnap) this.windowSnapCount++;
+    else this.windowInputCount++;
+    const now = performance.now();
+    const elapsed = now - this.rateWindowStart;
+    if (elapsed >= 1000) {
+      this.snapRateHz = Math.round((this.windowSnapCount * 1000) / elapsed);
+      this.inputRateHz = Math.round((this.windowInputCount * 1000) / elapsed);
+      this.windowSnapCount = 0;
+      this.windowInputCount = 0;
+      this.rateWindowStart = now;
+    }
+  }
+
+  private sendPingToHost(): void {
+    if (this.isHost || !this.hostId) return;
+    const hostHasDirect = this.directPeerIds.has(this.hostId);
+    const env: WireEnvelope = {
+      ch: 'ping',
+      s: this.localId,
+      seq: ++this.outSeq,
+      d: { playerId: this.localId, t: performance.now() },
+    };
+    if (this.bc) {
+      try {
+        this.bc.postMessage(env);
+      } catch {
+        // Ignore
+      }
+    }
+    if (this.actPing && hostHasDirect) {
+      const target = this.getHostRtcTarget();
+      this.actPing.send(env as unknown as JsonValue, target ? { target } : undefined).catch(() => {});
+    } else if (this.mqtt && this.mqtt.openBrokerCount > 0) {
+      void this.mqtt.publish(JSON.stringify(env), false);
+    }
   }
 
   private sendGuestHello(): void {
@@ -687,6 +979,8 @@ export class P2PNetworkManager {
   private removeRemotePeer(playerId: string): void {
     if (!playerId || playerId === this.localId) return;
     this.directPeerIds.delete(playerId);
+    this.playerToRtcPeerId.delete(playerId);
+    this.peerTransport.delete(playerId);
     this.peerLastSeen.delete(playerId);
     this.avatars.delete(playerId);
     this.avatarBuffers.delete(playerId);
@@ -837,7 +1131,7 @@ export class P2PNetworkManager {
   }
 
   /** Sends reliable control messages across BroadcastChannel + WebRTC + all connected MQTT relays */
-  private sendControl(channel: string, data: unknown): void {
+  private sendControl(channel: string, data: unknown, rtcTarget?: string): void {
     const env: WireEnvelope = {
       ch: channel,
       s: this.localId,
@@ -855,7 +1149,9 @@ export class P2PNetworkManager {
 
     const action = this.getRtcAction(channel);
     if (action) {
-      action.send(env as unknown as JsonValue).catch(() => {});
+      action
+        .send(env as unknown as JsonValue, rtcTarget ? { target: rtcTarget } : undefined)
+        .catch(() => {});
     }
 
     if (this.mqtt) {
@@ -865,14 +1161,15 @@ export class P2PNetworkManager {
 
   /**
    * Sends high-frequency realtime messages (snapshots / player inputs).
-   * Always sends over BroadcastChannel & direct WebRTC; only uses MQTT-over-WSS
-   * (throttled to ~20Hz unless an urgent action/sound cue occurred) when a peer lacks WebRTC.
+   * Always sends over BroadcastChannel & direct WebRTC (targeted to host for guest inputs);
+   * only uses MQTT-over-WSS (throttled to ~20Hz unless urgent) when a peer lacks WebRTC.
    */
   private sendRealtime(
     channel: 'snap' | 'input',
     data: unknown,
     needsMqttRelay: boolean,
-    urgent: boolean
+    urgent: boolean,
+    rtcTarget?: string
   ): void {
     const env: WireEnvelope = {
       ch: channel,
@@ -891,7 +1188,9 @@ export class P2PNetworkManager {
 
     const action = this.getRtcAction(channel);
     if (action) {
-      action.send(env as unknown as JsonValue).catch(() => {});
+      action
+        .send(env as unknown as JsonValue, rtcTarget ? { target: rtcTarget } : undefined)
+        .catch(() => {});
     }
 
     if (needsMqttRelay && this.mqtt && this.mqtt.openBrokerCount > 0) {
@@ -899,7 +1198,12 @@ export class P2PNetworkManager {
       if (channel === 'snap') {
         if (urgent || now - this.lastMqttSnapAt >= 48) {
           this.lastMqttSnapAt = now;
-          void this.mqtt.publish(JSON.stringify(env), false);
+          const json = JSON.stringify(env);
+          this.lastSnapBytes = json.length;
+          this.snapBytesTotalCount++;
+          this.snapBytesSamples.push(json.length);
+          if (this.snapBytesSamples.length > 120) this.snapBytesSamples.shift();
+          void this.mqtt.publish(json, false);
         }
       } else {
         if (urgent || now - this.lastMqttInputAt >= 45) {
@@ -910,13 +1214,23 @@ export class P2PNetworkManager {
     }
   }
 
-  private receiveEnvelope(env: WireEnvelope, source: TransportSource): void {
+  private receiveEnvelope(env: WireEnvelope, source: TransportSource, approxBytes = 0): void {
     const senderId = env.s;
     if (!senderId || senderId === this.localId) return;
 
     this.peerLastSeen.set(senderId, Date.now());
+    const prevTransport = this.peerTransport.get(senderId);
     if (source === 'bc' || source === 'rtc') {
       this.directPeerIds.add(senderId);
+      this.peerTransport.set(senderId, source);
+    } else if (!this.directPeerIds.has(senderId)) {
+      this.peerTransport.set(senderId, 'mqtt');
+    }
+    if (prevTransport && prevTransport !== this.peerTransport.get(senderId)) {
+      diagnostics.recordEvent(
+        'transport-change',
+        `${senderId}: ${prevTransport} -> ${this.peerTransport.get(senderId)}`
+      );
     }
 
     // Deduplicate across simultaneous transports (BroadcastChannel / WebRTC / multiple MQTT brokers)
@@ -924,7 +1238,40 @@ export class P2PNetworkManager {
       const streamKey = `${senderId}:${env.ch}`;
       const prev = this.lastStreamSeq.get(streamKey) ?? 0;
       if (env.seq <= prev) return;
+      if (prev > 0 && env.seq > prev + 1 && env.ch === 'snap') {
+        // Count multi-step jumps (note: outSeq increments across all channels so only flag big drops)
+        if (env.seq - prev > 3) this.snapSeqGaps++;
+      } else if (prev > 0 && env.seq > prev + 3 && env.ch === 'input') {
+        this.inputSeqGaps++;
+      }
       this.lastStreamSeq.set(streamKey, env.seq);
+
+      if (env.ch === 'snap' && !this.isHost) {
+        const now = performance.now();
+        this.rxSnapCount++;
+        this.recordRateTick(true);
+        let gapMs = 0;
+        if (this.lastSnapArrivalAt > 0) {
+          gapMs = now - this.lastSnapArrivalAt;
+          if (gapMs < 2000) {
+            this.lastSnapGapMs = gapMs;
+            this.snapGapTotalCount++;
+            this.snapGapSamples.push(gapMs);
+            if (this.snapGapSamples.length > 180) this.snapGapSamples.shift();
+          }
+        }
+        this.lastSnapArrivalAt = now;
+        if (approxBytes > 0) {
+          this.lastSnapBytes = approxBytes;
+          this.snapBytesTotalCount++;
+          this.snapBytesSamples.push(approxBytes);
+          if (this.snapBytesSamples.length > 120) this.snapBytesSamples.shift();
+        }
+        diagnostics.recordSnapshotArrival(gapMs, approxBytes);
+      } else if (env.ch === 'input' && this.isHost) {
+        this.rxInputCount++;
+        this.recordRateTick(false);
+      }
     } else {
       let seen = this.seenControlSeqs.get(senderId);
       if (!seen) {
@@ -1123,7 +1470,40 @@ export class P2PNetworkManager {
         break;
       }
       case 'ping': {
-        // Presence timestamp already updated in receiveEnvelope
+        const msg = data as { playerId?: string; to?: string; t?: number; pong?: boolean };
+        if (this.isHost && !msg?.pong && typeof msg?.t === 'number') {
+          // Echo timestamp back to sender over the same active transport for accurate RTT measurement
+          const env: WireEnvelope = {
+            ch: 'ping',
+            s: this.localId,
+            seq: ++this.outSeq,
+            d: { playerId: this.localId, to: senderId, t: msg.t, pong: true },
+          };
+          if (this.bc) {
+            try {
+              this.bc.postMessage(env);
+            } catch {
+              // Ignore
+            }
+          }
+          const rtcTarget = this.playerToRtcPeerId.get(senderId);
+          if (this.actPing && rtcTarget) {
+            this.actPing.send(env as unknown as JsonValue, { target: rtcTarget }).catch(() => {});
+          } else if (this.mqtt && this.mqtt.openBrokerCount > 0) {
+            void this.mqtt.publish(JSON.stringify(env), false);
+          }
+        } else if (!this.isHost && msg?.pong && msg.to === this.localId && typeof msg.t === 'number') {
+          const rtt = Math.max(0, performance.now() - msg.t);
+          if (rtt < 5000) {
+            if (this.lastRttMs !== null) {
+              this.jitterMs = this.jitterMs * 0.75 + Math.abs(rtt - this.lastRttMs) * 0.25;
+            }
+            this.lastRttMs = rtt;
+            this.rttTotalCount++;
+            this.rttSamples.push(rtt);
+            if (this.rttSamples.length > 60) this.rttSamples.shift();
+          }
+        }
         break;
       }
       case 'avatar': {
