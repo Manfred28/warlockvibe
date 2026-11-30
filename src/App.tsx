@@ -328,9 +328,7 @@ export default function App() {
       setIsHost(false);
       setLobbyName(invite.lobbyName);
       setLobbyPassword(invite.password);
-      localPlayerIdRef.current = net.localId;
-
-      net.connect({
+      localPlayerIdRef.current = net.connect({
         mode: 'join',
         playerName: sanitizePlayerName(playerNameRef.current) || 'Warlock',
         lobbyName: invite.lobbyName,
@@ -436,8 +434,6 @@ export default function App() {
       setMaxPlayers(capacity);
       setTargetKills(scoreGoal);
       setMatchOptions(options);
-      localPlayerIdRef.current = net.localId;
-
       try {
         const inviteHash = new URL(buildLobbyInviteUrl(name, password)).hash;
         window.history.replaceState(null, '', window.location.pathname + window.location.search + inviteHash);
@@ -445,7 +441,7 @@ export default function App() {
         // Ignore history restrictions
       }
 
-      net.connect({
+      localPlayerIdRef.current = net.connect({
         mode: 'create',
         playerName: cleanName,
         lobbyName: name,
@@ -474,8 +470,6 @@ export default function App() {
       setIsHost(false);
       setLobbyName(name);
       setLobbyPassword(password);
-      localPlayerIdRef.current = net.localId;
-
       try {
         const inviteHash = new URL(buildLobbyInviteUrl(name, password)).hash;
         window.history.replaceState(null, '', window.location.pathname + window.location.search + inviteHash);
@@ -483,7 +477,7 @@ export default function App() {
         // Ignore history restrictions
       }
 
-      net.connect({
+      localPlayerIdRef.current = net.connect({
         mode: 'join',
         playerName: cleanName,
         lobbyName: name,

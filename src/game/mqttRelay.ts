@@ -4,13 +4,21 @@ import type { BrokerDiagnostic, MqttDiagnostics } from './diagnostics';
  * Zero-dependency MQTT v3.1.1 over WebSocket (WSS) room relay.
  * Provides instant (<200ms) serverless room discovery and an encrypted automatic
  * transport fallback whenever direct WebRTC DataChannels are blocked by NAT/firewalls.
+ * Includes a standard port-443 WSS broker (public.cloud.shiftr.io) so networks that
+ * block non-443 ports still connect seamlessly.
  */
 
-export const PUBLIC_MQTT_BROKERS = [
-  'wss://broker.hivemq.com:8884/mqtt',
-  'wss://broker.emqx.io:8084/mqtt',
-  'wss://test.mosquitto.org:8081/mqtt',
-] as const;
+export interface MqttBrokerConfig {
+  url: string;
+  username?: string;
+  password?: string;
+}
+
+export const PUBLIC_MQTT_BROKERS: readonly MqttBrokerConfig[] = [
+  { url: 'wss://public.cloud.shiftr.io', username: 'public', password: 'public' },
+  { url: 'wss://test.mosquitto.org:8081/mqtt' },
+  { url: 'wss://broker.emqx.io:8084/mqtt' },
+];
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -36,18 +44,33 @@ function encodeMqttString(str: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function buildConnectPacket(clientId: string): Uint8Array<ArrayBuffer> {
-  // Protocol Name "MQTT", Level 4 (3.1.1), CleanSession (0x02), KeepAlive 60s
-  const varHeader = new Uint8Array([0, 4, 77, 81, 84, 84, 4, 0x02, 0, 60]);
-  const payload = encodeMqttString(clientId);
-  const remLen = encodeVarInt(varHeader.length + payload.length);
-  const pkt = new Uint8Array(
-    new ArrayBuffer(1 + remLen.length + varHeader.length + payload.length)
-  );
-  pkt[0] = 0x10; // CONNECT
-  pkt.set(remLen, 1);
-  pkt.set(varHeader, 1 + remLen.length);
-  pkt.set(payload, 1 + remLen.length + varHeader.length);
+function buildConnectPacket(
+  clientId: string,
+  username?: string,
+  password?: string
+): Uint8Array<ArrayBuffer> {
+  // Protocol Name "MQTT", Level 4 (3.1.1), CleanSession (0x02) + optional User (0x80) / Pass (0x40), KeepAlive 60s
+  const flags = 0x02 | (username ? 0x80 : 0) | (password ? 0x40 : 0);
+  const varHeader = new Uint8Array([0, 4, 77, 81, 84, 84, 4, flags, 0, 60]);
+  const parts: Uint8Array<ArrayBuffer>[] = [encodeMqttString(clientId)];
+  if (username) parts.push(encodeMqttString(username));
+  if (password) parts.push(encodeMqttString(password));
+
+  let payloadLen = 0;
+  for (const part of parts) payloadLen += part.length;
+
+  const remLen = encodeVarInt(varHeader.length + payloadLen);
+  const pkt = new Uint8Array(new ArrayBuffer(1 + remLen.length + varHeader.length + payloadLen));
+  let pos = 0;
+  pkt[pos++] = 0x10; // CONNECT
+  pkt.set(remLen, pos);
+  pos += remLen.length;
+  pkt.set(varHeader, pos);
+  pos += varHeader.length;
+  for (const part of parts) {
+    pkt.set(part, pos);
+    pos += part.length;
+  }
   return pkt;
 }
 
@@ -165,25 +188,68 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-function fallbackHashHex(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b1;
-  for (let i = 0; i < input.length; i++) {
-    const c = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 16777619);
-    h2 = Math.imul(h2 ^ (c + i), 2246822519);
-  }
-  return ((h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0'));
-}
+// Deterministic pure-JS SHA-256 so MQTT room topics match identically across HTTPS, HTTP, and restricted contexts
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
 
-async function sha256Bytes(input: string): Promise<Uint8Array | null> {
-  if (typeof crypto === 'undefined' || !crypto.subtle) return null;
-  try {
-    const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(input));
-    return new Uint8Array(digest);
-  } catch {
-    return null;
+function sha256Sync(input: string): Uint8Array {
+  const msg = textEncoder.encode(input);
+  const bitLen = msg.length * 8;
+  const paddedLen = Math.ceil((msg.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(msg, 0);
+  padded[msg.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
   }
+
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false); outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false); outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false); outView.setUint32(20, h5, false);
+  outView.setUint32(24, h6, false); outView.setUint32(28, h7, false);
+  return out;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -206,6 +272,8 @@ interface WireFrame {
 
 interface BrokerSlot {
   url: string;
+  username?: string;
+  password?: string;
   ws: WebSocket | null;
   subscribed: boolean;
   buffer: Uint8Array;
@@ -213,8 +281,10 @@ interface BrokerSlot {
   reconnectTimer: number | null;
   retryDelayMs: number;
   sawPeerTraffic: boolean;
+  peersSeen: Map<string, number>;
   connectSentAt: number;
   rttMs: number | null;
+  lastError: string | null;
 }
 
 export interface MqttRelayOptions {
@@ -229,6 +299,7 @@ export interface MqttRelayOptions {
 }
 
 const REALTIME_BACKPRESSURE_LIMIT_BYTES = 24_000;
+const PEER_BROKER_FRESH_MS = 25_000;
 
 export class MqttRoomRelay {
   private readonly roomId: string;
@@ -246,7 +317,7 @@ export class MqttRoomRelay {
   private readyPromise: Promise<void>;
   private slots: BrokerSlot[] = [];
   private lastReadyCount = -1;
-  private pendingOutbox: Array<{ json: string; redundant: boolean }> = [];
+  private pendingOutbox: Array<{ json: string; redundant: boolean; targetPeerIds?: string[] }> = [];
 
   private txPackets = 0;
   private rxPackets = 0;
@@ -276,6 +347,14 @@ export class MqttRoomRelay {
     return count;
   }
 
+  public get totalBrokerCount(): number {
+    return this.slots.length || PUBLIC_MQTT_BROKERS.length;
+  }
+
+  public get topicName(): string {
+    return this.topic;
+  }
+
   public getDiagnostics(): MqttDiagnostics {
     const selected = this.pickTargetSlots(false)[0] ?? null;
     const brokers: BrokerDiagnostic[] = this.slots.map((s) => ({
@@ -286,8 +365,10 @@ export class MqttRoomRelay {
       bufferedAmount: s.ws ? s.ws.bufferedAmount : 0,
       sawPeerTraffic: s.sawPeerTraffic,
       isSelected: selected === s,
+      lastError: s.lastError,
     }));
     return {
+      topic: this.topic,
       openBrokers: this.openBrokerCount,
       selectedBroker: selected?.url ?? null,
       brokers,
@@ -301,7 +382,11 @@ export class MqttRoomRelay {
     };
   }
 
-  public async publish(jsonPayload: string, redundant: boolean): Promise<void> {
+  public async publish(
+    jsonPayload: string,
+    redundant: boolean,
+    targetPeerIds?: string[]
+  ): Promise<void> {
     if (this.closed) return;
     await this.readyPromise;
     if (this.closed) return;
@@ -309,12 +394,12 @@ export class MqttRoomRelay {
     if (this.openBrokerCount === 0) {
       if (redundant) {
         if (this.pendingOutbox.length >= 24) this.pendingOutbox.shift();
-        this.pendingOutbox.push({ json: jsonPayload, redundant });
+        this.pendingOutbox.push({ json: jsonPayload, redundant, targetPeerIds });
       }
       return;
     }
 
-    await this.sendEncrypted(jsonPayload, redundant);
+    await this.sendEncrypted(jsonPayload, redundant, targetPeerIds);
   }
 
   public close(): void {
@@ -328,18 +413,16 @@ export class MqttRoomRelay {
   }
 
   private async initCryptoAndConnect(): Promise<void> {
-    const topicHashBytes = await sha256Bytes(`warlock-caldera:topic:v2:${this.roomId}`);
-    const topicHash = topicHashBytes
-      ? bytesToHex(topicHashBytes).slice(0, 24)
-      : fallbackHashHex(`warlock-caldera:topic:v2:${this.roomId}`);
+    // Pure-JS SHA-256 guarantees identical topics across HTTPS, HTTP, and strict privacy browsers
+    const topicHash = bytesToHex(sha256Sync(`warlock-caldera:topic:v2:${this.roomId}`)).slice(0, 24);
     this.topic = `wc-caldera/v2/${topicHash}`;
 
     const keySeed = `warlock-caldera:key:v2:${this.roomId}:${this.password}`;
-    this.keyTag = fallbackHashHex(keySeed);
-    const keyHashBytes = await sha256Bytes(keySeed);
-    if (keyHashBytes && typeof crypto !== 'undefined' && crypto.subtle) {
+    const keyHashBytes = sha256Sync(keySeed);
+    this.keyTag = bytesToHex(keyHashBytes).slice(0, 16);
+
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
       try {
-        // Copy into a standalone ArrayBuffer so TypeScript/WebCrypto BufferSource matches strictly
         const rawKey = new Uint8Array(keyHashBytes.byteLength);
         rawKey.set(keyHashBytes);
         this.aesKey = await crypto.subtle.importKey(
@@ -356,17 +439,21 @@ export class MqttRoomRelay {
 
     if (this.closed) return;
 
-    this.slots = PUBLIC_MQTT_BROKERS.map((url) => ({
-      url,
+    this.slots = PUBLIC_MQTT_BROKERS.map((cfg) => ({
+      url: cfg.url,
+      username: cfg.username,
+      password: cfg.password,
       ws: null,
       subscribed: false,
       buffer: new Uint8Array(0),
       pingTimer: null,
       reconnectTimer: null,
-      retryDelayMs: 2000,
+      retryDelayMs: 1800,
       sawPeerTraffic: false,
+      peersSeen: new Map<string, number>(),
       connectSentAt: 0,
       rttMs: null,
+      lastError: null,
     }));
 
     for (const slot of this.slots) {
@@ -389,7 +476,8 @@ export class MqttRoomRelay {
     let ws: WebSocket;
     try {
       ws = new WebSocket(slot.url, 'mqtt');
-    } catch {
+    } catch (err) {
+      slot.lastError = `init:${String(err).slice(0, 32)}`;
       this.scheduleReconnect(slot);
       return;
     }
@@ -404,8 +492,9 @@ export class MqttRoomRelay {
       const cid = `wc${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
       slot.connectSentAt = performance.now();
       try {
-        ws.send(buildConnectPacket(cid));
+        ws.send(buildConnectPacket(cid, slot.username, slot.password));
       } catch {
+        slot.lastError = 'connect-send-failed';
         this.scheduleReconnect(slot);
       }
     };
@@ -423,20 +512,24 @@ export class MqttRoomRelay {
       for (const pkt of packets) {
         if (pkt.type === 'CONNACK') {
           if (pkt.returnCode === 0) {
+            slot.lastError = null;
             if (slot.connectSentAt > 0) {
               slot.rttMs = Math.round(performance.now() - slot.connectSentAt);
             }
             try {
               ws.send(buildSubscribePacket(1, this.topic));
             } catch {
+              slot.lastError = 'sub-send-failed';
               this.scheduleReconnect(slot);
             }
           } else {
+            slot.lastError = `connack-${pkt.returnCode}`;
             this.scheduleReconnect(slot);
           }
         } else if (pkt.type === 'SUBACK') {
           slot.subscribed = true;
-          slot.retryDelayMs = 2000;
+          slot.retryDelayMs = 1800;
+          slot.lastError = null;
           if (slot.pingTimer === null) {
             slot.pingTimer = globalThis.setInterval(() => {
               if (slot.ws && slot.ws.readyState === WebSocket.OPEN) {
@@ -462,13 +555,16 @@ export class MqttRoomRelay {
     };
 
     ws.onerror = () => {
-      // onclose handles reconnect cleanly
+      slot.lastError = slot.lastError ?? 'ws-error';
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev: CloseEvent) => {
       if (slot.ws !== ws) return;
       slot.ws = null;
       slot.subscribed = false;
+      if (!this.closed && ev.code !== 1000) {
+        slot.lastError = `closed-${ev.code}`;
+      }
       if (slot.pingTimer !== null) {
         globalThis.clearInterval(slot.pingTimer);
         slot.pingTimer = null;
@@ -483,7 +579,7 @@ export class MqttRoomRelay {
   private scheduleReconnect(slot: BrokerSlot): void {
     if (this.closed || slot.reconnectTimer !== null) return;
     const delay = slot.retryDelayMs;
-    slot.retryDelayMs = Math.min(slot.retryDelayMs * 1.8, 20000);
+    slot.retryDelayMs = Math.min(slot.retryDelayMs * 1.7, 15000);
     slot.reconnectTimer = globalThis.setTimeout(() => {
       slot.reconnectTimer = null;
       if (!this.closed) this.connectSlot(slot);
@@ -522,27 +618,57 @@ export class MqttRoomRelay {
     if (this.pendingOutbox.length === 0 || this.openBrokerCount === 0) return;
     const batch = this.pendingOutbox.splice(0);
     for (const item of batch) {
-      void this.sendEncrypted(item.json, item.redundant);
+      void this.sendEncrypted(item.json, item.redundant, item.targetPeerIds);
     }
   }
 
-  private pickTargetSlots(redundant: boolean): BrokerSlot[] {
+  private pickTargetSlots(redundant: boolean, targetPeerIds?: string[]): BrokerSlot[] {
     const active = this.slots.filter(
       (s) => s.subscribed && s.ws && s.ws.readyState === WebSocket.OPEN
     );
     if (active.length === 0) return [];
     if (redundant) return active;
 
-    // Pick the lowest-latency broker where we have observed peer traffic; otherwise fastest active
-    const byRtt = (a: BrokerSlot, b: BrokerSlot) =>
-      (a.rttMs ?? 9999) - (b.rttMs ?? 9999);
-    const observed = active.filter((s) => s.sawPeerTraffic).sort(byRtt);
+    const byRtt = (a: BrokerSlot, b: BrokerSlot) => (a.rttMs ?? 9999) - (b.rttMs ?? 9999);
+    const sortedActive = [...active].sort(byRtt);
+    const now = Date.now();
+
+    // Per-peer broker coverage: guarantee every relay-only peer receives realtime frames
+    // on a broker we actually observed them on (prevents single-broker split-brain when
+    // one player can only reach port-443 shiftr.io while another is on mosquitto:8081).
+    if (targetPeerIds && targetPeerIds.length > 0) {
+      const chosen = new Set<BrokerSlot>();
+      let hasUnknownPeer = false;
+      for (const peerId of targetPeerIds) {
+        const peerSlots = sortedActive.filter((s) => {
+          const seenAt = s.peersSeen.get(peerId);
+          return seenAt !== undefined && now - seenAt < PEER_BROKER_FRESH_MS;
+        });
+        if (peerSlots.length > 0) {
+          chosen.add(peerSlots[0]);
+        } else {
+          hasUnknownPeer = true;
+        }
+      }
+      if (hasUnknownPeer || chosen.size === 0) {
+        for (const s of sortedActive.slice(0, 2)) {
+          chosen.add(s);
+        }
+      }
+      return [...chosen];
+    }
+
+    const observed = sortedActive.filter((s) => s.sawPeerTraffic);
     if (observed.length > 0) return [observed[0]];
-    return [...active].sort(byRtt).slice(0, 1);
+    return sortedActive.slice(0, 2);
   }
 
-  private async sendEncrypted(jsonPayload: string, redundant: boolean): Promise<void> {
-    const targets = this.pickTargetSlots(redundant);
+  private async sendEncrypted(
+    jsonPayload: string,
+    redundant: boolean,
+    targetPeerIds?: string[]
+  ): Promise<void> {
+    const targets = this.pickTargetSlots(redundant, targetPeerIds);
     if (targets.length === 0) return;
 
     // Drop stale realtime frames if WebSocket send buffer is congested (prevents TCP bufferbloat lag)
@@ -616,6 +742,10 @@ export class MqttRoomRelay {
       return;
     }
 
+    // Record peer observation on this broker before any direct-dupe skip so failover stays warm
+    slot.sawPeerTraffic = true;
+    slot.peersSeen.set(frame.s, Date.now());
+
     // Skip expensive AES-GCM decryption on duplicate realtime frames from peers already on Direct P2P!
     if (frame.rt === 1 && this.shouldDropRealtimeFrom?.(frame.s)) {
       this.droppedDirectDupes++;
@@ -636,7 +766,6 @@ export class MqttRoomRelay {
           this.aesKey,
           ctCopy.buffer
         );
-        slot.sawPeerTraffic = true;
         this.rxPackets++;
         this.rxBytes += raw.length;
         const decoded = textDecoder.decode(plainBuf);
@@ -654,7 +783,6 @@ export class MqttRoomRelay {
         this.onDecryptError?.();
         return;
       }
-      slot.sawPeerTraffic = true;
       this.rxPackets++;
       this.rxBytes += raw.length;
       this.onMessage(frame.p, frame.s, frame.p.length);

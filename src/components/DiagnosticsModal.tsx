@@ -279,10 +279,15 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
 
                 {report.network.mqtt && (
                   <div className="text-[11px] font-mono-num space-y-1 pt-1 border-t border-[#221a1e]">
-                    <div className="text-[#9e9186]">
-                      MQTT Relay ({report.network.mqtt.openBrokers}/3 open · bpDrops=
-                      {report.network.mqtt.droppedBackpressure} · directSkips=
-                      {report.network.mqtt.droppedDirectDupes}):
+                    <div className="text-[#9e9186] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        MQTT Relay ({report.network.mqtt.openBrokers}/{report.network.mqtt.brokers.length} open ·
+                        bpDrops={report.network.mqtt.droppedBackpressure} · directSkips=
+                        {report.network.mqtt.droppedDirectDupes})
+                      </span>
+                      <span className="text-[10px] text-[#7c7068]">
+                        topic: {report.network.mqtt.topic}
+                      </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                       {report.network.mqtt.brokers.map((b) => (
@@ -298,7 +303,11 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
                         >
                           <div className="truncate">{b.url.replace('wss://', '')}</div>
                           <div>
-                            {b.subscribed ? `${b.rttMs ?? '?'}ms` : 'offline'} · buf={b.bufferedAmount}B
+                            {b.subscribed
+                              ? `${b.rttMs ?? '?'}ms · buf=${b.bufferedAmount}B`
+                              : b.lastError
+                                ? `offline (${b.lastError})`
+                                : 'connecting...'}
                           </div>
                         </div>
                       ))}

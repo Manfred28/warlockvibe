@@ -88,15 +88,14 @@ interface AvatarChunkMsg {
 
 const AVATAR_CHUNK_SIZE = 12_000;
 
-// Verified high-uptime Nostr relays that accept browser Origin headers & ephemeral kind 20000-29999 events
+// Verified high-uptime port-443 Nostr relays that accept browser Origin headers & ephemeral kind 20000-29999 events
+// Using exactly 6 verified relays with redundancy: 6 ensures all peers subscribe to the exact same relay set.
 const VERIFIED_NOSTR_RELAYS = [
   'wss://nos.lol',
   'wss://relay.primal.net',
-  'wss://relay.snort.social',
   'wss://nostr.mom',
   'wss://relay.ditto.pub',
   'wss://relay.nostr.net',
-  'wss://yabu.me',
   'wss://relay.wavlake.com',
 ];
 
@@ -182,12 +181,14 @@ export class P2PNetworkManager {
   private playerToRtcPeerId = new Map<string, string>(); // player localId -> trystero peerId
   private peerTransport = new Map<string, TransportSource>(); // player localId -> last observed transport
   private directPeerIds = new Set<string>(); // playerIds reachable via WebRTC or BroadcastChannel
+  private peerLastDirectSeen = new Map<string, number>(); // playerId -> timestamp ms of last bc/rtc rx
   private peerLastSeen = new Map<string, number>(); // playerId -> timestamp ms
   private seenControlSeqs = new Map<string, Set<number>>(); // senderId -> recent control seqs
   private lastStreamSeq = new Map<string, number>(); // `${senderId}:${channel}` -> highest seq
 
   private outSeq = 0;
   private createdAt = 0;
+  private lastPongAt = 0;
   private matchStarted = false;
   private lastMqttSnapAt = 0;
   private lastMqttInputAt = 0;
@@ -270,7 +271,7 @@ export class P2PNetworkManager {
     const now = Date.now();
     const peerTransports = remoteHumans.map((m) => {
       const lastSeen = this.peerLastSeen.get(m.id);
-      const t: 'bc' | 'rtc' | 'mqtt' | 'none' = this.directPeerIds.has(m.id)
+      const t: 'bc' | 'rtc' | 'mqtt' | 'none' = this.isPeerDirectActive(m.id)
         ? this.peerTransport.get(m.id) === 'bc'
           ? 'bc'
           : 'rtc'
@@ -406,8 +407,12 @@ export class P2PNetworkManager {
     targetKills: number;
     matchOptions?: MatchOptions;
     avatarUrl?: string | null;
-  }): void {
+  }): string {
     this.disconnect();
+
+    // Generate a fresh peer ID per connection so leaving and rejoining a lobby never collides
+    // with the host's previously cached seenControlSeqs / lastStreamSeq for our old session.
+    this.localId = `p-${Math.random().toString(36).slice(2, 9)}`;
 
     this.isHost = options.mode === 'create';
     this.lobbyName = options.lobbyName.trim();
@@ -418,6 +423,7 @@ export class P2PNetworkManager {
     this.matchOptions = normalizeMatchOptions(options.matchOptions);
     this.hostId = this.isHost ? this.localId : '';
     this.createdAt = Date.now();
+    this.lastPongAt = 0;
     this.matchStarted = false;
     this.outSeq = 0;
 
@@ -466,12 +472,12 @@ export class P2PNetworkManager {
       };
     }
 
-    // 2. Encrypted MQTT-over-WSS room relay (instant discovery + NAT/firewall fallback)
+    // 2. Encrypted MQTT-over-WSS room relay (instant discovery + port-443 NAT/firewall fallback)
     this.mqtt = new MqttRoomRelay({
       roomId,
       password: pwd || 'warlock-open',
       senderId: this.localId,
-      shouldDropRealtimeFrom: (senderId) => this.directPeerIds.has(senderId),
+      shouldDropRealtimeFrom: (senderId) => this.isPeerDirectActive(senderId),
       onMessage: (rawJson, _senderId, byteLength) => {
         try {
           const env = JSON.parse(rawJson) as WireEnvelope;
@@ -483,7 +489,10 @@ export class P2PNetworkManager {
         }
       },
       onReadyChange: (openCount) => {
-        diagnostics.recordEvent('mqtt-brokers', `${openCount}/3 subscribed`);
+        diagnostics.recordEvent(
+          'mqtt-brokers',
+          `${openCount}/${this.mqtt?.totalBrokerCount ?? 3} subscribed`
+        );
         if (openCount > 0) {
           if (this.isHost) {
             this.broadcastLobby(false);
@@ -638,28 +647,39 @@ export class P2PNetworkManager {
     };
     window.addEventListener('beforeunload', this.beforeUnloadHandler);
 
-    // Periodic guest hello (until admitted by host) & lightweight RTT ping over active transport
+    // Periodic guest hello (until admitted by host, or if host goes silent) & lightweight RTT ping
     this.announceInterval = window.setInterval(() => {
       if (!this.isHost) {
         const admitted = Boolean(this.hostId) && this.members.some((m) => m.id === this.localId);
-        if (!admitted) {
+        const hostLastSeen = this.hostId ? this.peerLastSeen.get(this.hostId) ?? 0 : 0;
+        const hostSilent = hostLastSeen > 0 && Date.now() - hostLastSeen > 6000;
+        if (!admitted || hostSilent) {
           this.sendGuestHello();
-        } else {
+        }
+        if (admitted) {
           this.sendPingToHost();
         }
       }
     }, 1500);
 
-    // Periodic host presence pulse + stale WSS-only peer cleanup while in lobby
+    // Periodic host presence pulse + stale WebRTC demotion + lobby idle peer cleanup
     this.hostHeartbeatInterval = window.setInterval(() => {
       if (!this.isHost) return;
       const now = Date.now();
       let pruned = false;
+      const staleLimitMs = this.matchStarted ? 45000 : 18000;
       for (const m of [...this.members]) {
         if (m.isBot || m.id === this.localId) continue;
-        if (this.directPeerIds.has(m.id)) continue;
+        // If a Direct WebRTC peer silently stalls, demote back to MQTT relay immediately
+        if (this.directPeerIds.has(m.id) && !this.isPeerDirectActive(m.id)) {
+          this.directPeerIds.delete(m.id);
+          this.peerTransport.set(m.id, 'mqtt');
+          diagnostics.recordEvent('rtc-stale', `Direct P2P stalled for ${m.name}; failing over to relay`);
+          this.updateStatusDisplay();
+        }
+        if (this.isPeerDirectActive(m.id)) continue;
         const lastSeen = this.peerLastSeen.get(m.id) ?? now;
-        if (now - lastSeen > 14000) {
+        if (now - lastSeen > staleLimitMs) {
           this.removeRemotePeer(m.id);
           pruned = true;
         }
@@ -674,6 +694,8 @@ export class P2PNetworkManager {
     } else {
       this.broadcastLobby(false);
     }
+
+    return this.localId;
   }
 
   public setLocalName(nextName: string): void {
@@ -842,20 +864,28 @@ export class P2PNetworkManager {
       shield: input.shield,
       skill: input.skill,
     };
-    const hostHasDirect = Boolean(this.hostId && this.directPeerIds.has(this.hostId));
+    const hostHasDirect = Boolean(this.hostId && this.isPeerDirectActive(this.hostId));
     const hostRtcTarget = this.hostId ? this.playerToRtcPeerId.get(this.hostId) : undefined;
-    this.sendRealtime('input', payload, !hostHasDirect, hasActionTrigger || moveChanged, hostRtcTarget);
+    const mqttTargets = this.hostId ? [this.hostId] : undefined;
+    this.sendRealtime(
+      'input',
+      payload,
+      !hostHasDirect,
+      hasActionTrigger || moveChanged,
+      hostRtcTarget,
+      mqttTargets
+    );
   }
 
   public sendSnapshot(snap: NetworkSnapshot): void {
     if (!this.isHost) return;
-    const needsRelay = this.members.some(
-      (m) => !m.isBot && m.id !== this.localId && !this.directPeerIds.has(m.id)
-    );
+    const relayPeerIds = this.members
+      .filter((m) => !m.isBot && m.id !== this.localId && !this.isPeerDirectActive(m.id))
+      .map((m) => m.id);
     const hasUrgentEvent = (snap.soundCues?.length ?? 0) > 0;
     this.txSnapCount++;
     this.recordRateTick(true);
-    this.sendRealtime('snap', snap, needsRelay, hasUrgentEvent);
+    this.sendRealtime('snap', snap, relayPeerIds.length > 0, hasUrgentEvent, undefined, relayPeerIds);
   }
 
   public sendShopBuy(key: UpgradeKey): void {
@@ -917,6 +947,7 @@ export class P2PNetworkManager {
     this.playerToRtcPeerId.clear();
     this.peerTransport.clear();
     this.directPeerIds.clear();
+    this.peerLastDirectSeen.clear();
     this.peerLastSeen.clear();
     this.seenControlSeqs.clear();
     this.lastStreamSeq.clear();
@@ -924,7 +955,14 @@ export class P2PNetworkManager {
     this.resetTelemetry();
     this.connected = false;
     this.matchStarted = false;
+    this.lastPongAt = 0;
     this.hostId = '';
+  }
+
+  private isPeerDirectActive(peerId: string): boolean {
+    if (!peerId || !this.directPeerIds.has(peerId)) return false;
+    const lastDirect = this.peerLastDirectSeen.get(peerId) ?? 0;
+    return Date.now() - lastDirect < 6000;
   }
 
   private getHostRtcTarget(): string | undefined {
@@ -947,7 +985,8 @@ export class P2PNetworkManager {
 
   private sendPingToHost(): void {
     if (this.isHost || !this.hostId) return;
-    const hostHasDirect = this.directPeerIds.has(this.hostId);
+    const hostHasDirect = this.isPeerDirectActive(this.hostId);
+    const pongStale = this.lastPongAt === 0 || Date.now() - this.lastPongAt > 4500;
     const env: WireEnvelope = {
       ch: 'ping',
       s: this.localId,
@@ -964,8 +1003,12 @@ export class P2PNetworkManager {
     if (this.actPing && hostHasDirect) {
       const target = this.getHostRtcTarget();
       this.actPing.send(env as unknown as JsonValue, target ? { target } : undefined).catch(() => {});
-    } else if (this.mqtt && this.mqtt.openBrokerCount > 0) {
-      void this.mqtt.publish(JSON.stringify(env), false);
+    }
+    // Always relay ping over MQTT when direct P2P isn't active or if pongs stopped arriving;
+    // send redundantly across all open brokers in lobby or during recovery so host never prunes us.
+    if ((!hostHasDirect || pongStale) && this.mqtt && this.mqtt.openBrokerCount > 0) {
+      const redundant = !this.matchStarted || pongStale;
+      void this.mqtt.publish(JSON.stringify(env), redundant, [this.hostId]);
     }
   }
 
@@ -979,9 +1022,13 @@ export class P2PNetworkManager {
   private removeRemotePeer(playerId: string): void {
     if (!playerId || playerId === this.localId) return;
     this.directPeerIds.delete(playerId);
+    this.peerLastDirectSeen.delete(playerId);
     this.playerToRtcPeerId.delete(playerId);
     this.peerTransport.delete(playerId);
     this.peerLastSeen.delete(playerId);
+    this.seenControlSeqs.delete(playerId);
+    this.lastStreamSeq.delete(`${playerId}:snap`);
+    this.lastStreamSeq.delete(`${playerId}:input`);
     this.avatars.delete(playerId);
     this.avatarBuffers.delete(playerId);
     if (this.isHost) {
@@ -1001,7 +1048,7 @@ export class P2PNetworkManager {
   private updateStatusDisplay(): void {
     const relayOpen = (this.mqtt?.openBrokerCount ?? 0) > 0;
     const remoteHumans = this.members.filter((m) => !m.isBot && m.id !== this.localId);
-    const hasDirect = remoteHumans.some((m) => this.directPeerIds.has(m.id));
+    const hasDirect = remoteHumans.some((m) => this.isPeerDirectActive(m.id));
 
     if (this.isHost) {
       const humanCount = this.members.filter((m) => !m.isBot).length;
@@ -1015,7 +1062,7 @@ export class P2PNetworkManager {
       }
     } else {
       if (this.hostId && this.members.some((m) => m.id === this.localId)) {
-        const transport = this.directPeerIds.has(this.hostId) ? 'Direct P2P' : 'Relay';
+        const transport = this.isPeerDirectActive(this.hostId) ? 'Direct P2P' : 'Relay';
         this.callbacks.onStatusChange(`Connected to Host (${transport})`);
       } else if (relayOpen) {
         this.callbacks.onStatusChange('Searching for host...');
@@ -1169,7 +1216,8 @@ export class P2PNetworkManager {
     data: unknown,
     needsMqttRelay: boolean,
     urgent: boolean,
-    rtcTarget?: string
+    rtcTarget?: string,
+    mqttTargetPeerIds?: string[]
   ): void {
     const env: WireEnvelope = {
       ch: channel,
@@ -1203,12 +1251,12 @@ export class P2PNetworkManager {
           this.snapBytesTotalCount++;
           this.snapBytesSamples.push(json.length);
           if (this.snapBytesSamples.length > 120) this.snapBytesSamples.shift();
-          void this.mqtt.publish(json, false);
+          void this.mqtt.publish(json, false, mqttTargetPeerIds);
         }
       } else {
         if (urgent || now - this.lastMqttInputAt >= 45) {
           this.lastMqttInputAt = now;
-          void this.mqtt.publish(JSON.stringify(env), false);
+          void this.mqtt.publish(JSON.stringify(env), false, mqttTargetPeerIds);
         }
       }
     }
@@ -1218,12 +1266,14 @@ export class P2PNetworkManager {
     const senderId = env.s;
     if (!senderId || senderId === this.localId) return;
 
-    this.peerLastSeen.set(senderId, Date.now());
+    const nowMs = Date.now();
+    this.peerLastSeen.set(senderId, nowMs);
     const prevTransport = this.peerTransport.get(senderId);
     if (source === 'bc' || source === 'rtc') {
       this.directPeerIds.add(senderId);
+      this.peerLastDirectSeen.set(senderId, nowMs);
       this.peerTransport.set(senderId, source);
-    } else if (!this.directPeerIds.has(senderId)) {
+    } else if (!this.isPeerDirectActive(senderId)) {
       this.peerTransport.set(senderId, 'mqtt');
     }
     if (prevTransport && prevTransport !== this.peerTransport.get(senderId)) {
@@ -1472,7 +1522,7 @@ export class P2PNetworkManager {
       case 'ping': {
         const msg = data as { playerId?: string; to?: string; t?: number; pong?: boolean };
         if (this.isHost && !msg?.pong && typeof msg?.t === 'number') {
-          // Echo timestamp back to sender over the same active transport for accurate RTT measurement
+          // Echo timestamp back to sender over the active transport for accurate RTT measurement
           const env: WireEnvelope = {
             ch: 'ping',
             s: this.localId,
@@ -1487,12 +1537,13 @@ export class P2PNetworkManager {
             }
           }
           const rtcTarget = this.playerToRtcPeerId.get(senderId);
-          if (this.actPing && rtcTarget) {
+          if (this.actPing && rtcTarget && this.isPeerDirectActive(senderId)) {
             this.actPing.send(env as unknown as JsonValue, { target: rtcTarget }).catch(() => {});
           } else if (this.mqtt && this.mqtt.openBrokerCount > 0) {
-            void this.mqtt.publish(JSON.stringify(env), false);
+            void this.mqtt.publish(JSON.stringify(env), !this.matchStarted, [senderId]);
           }
         } else if (!this.isHost && msg?.pong && msg.to === this.localId && typeof msg.t === 'number') {
+          this.lastPongAt = Date.now();
           const rtt = Math.max(0, performance.now() - msg.t);
           if (rtt < 5000) {
             if (this.lastRttMs !== null) {

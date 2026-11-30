@@ -8,9 +8,11 @@ export interface BrokerDiagnostic {
   bufferedAmount: number;
   sawPeerTraffic: boolean;
   isSelected: boolean;
+  lastError: string | null;
 }
 
 export interface MqttDiagnostics {
+  topic: string;
   openBrokers: number;
   selectedBroker: string | null;
   brokers: BrokerDiagnostic[];
@@ -456,6 +458,16 @@ export class PerformanceDiagnostics {
     }
     if (params.network) {
       const net = params.network;
+      if (net.mqtt && net.mqtt.openBrokers === 0) {
+        diagnoses.push(
+          `All MQTT-WSS relay brokers failed to connect (0/${net.mqtt.brokers.length} open). A local firewall, VPN, or browser extension may be blocking WebSocket connections.`
+        );
+      }
+      if (net.role === 'guest' && !net.hostId) {
+        diagnoses.push(
+          `No host discovered yet on room topic ${net.mqtt?.topic ?? 'unknown'}. Verify the exact lobby name & password match the host.`
+        );
+      }
       if (net.role === 'guest' && net.relayOnlyPeerCount > 0 && net.directPeerCount === 0) {
         diagnoses.push(
           `Guest is using public MQTT-WSS relay instead of Direct LAN WebRTC (avg RTT ${net.rttMs.avg}ms). On the same Wi-Fi, this is usually caused by local firewall, VPN/iCloud Private Relay, or browser WebRTC privacy settings blocking local ICE.`
@@ -589,7 +601,7 @@ export function formatAnalyticsSummary(report: AnalyticsReport): string {
     if (rtcInfo) lines.push(`WebRTC: ${rtcInfo}`);
     if (n.mqtt) {
       lines.push(
-        `MQTT: ${n.mqtt.openBrokers}/3 open, selected=${n.mqtt.selectedBroker ?? 'none'}, bpDrops=${n.mqtt.droppedBackpressure}, directSkips=${n.mqtt.droppedDirectDupes}`
+        `MQTT: ${n.mqtt.openBrokers}/${n.mqtt.brokers.length} open (${n.mqtt.topic}), selected=${n.mqtt.selectedBroker ?? 'none'}, bpDrops=${n.mqtt.droppedBackpressure}, directSkips=${n.mqtt.droppedDirectDupes}`
       );
     }
   }
