@@ -218,6 +218,10 @@ export default function App() {
       onStatusChange: (status) => {
         setLobbyStatus(status);
       },
+      onRoleChange: (nextIsHost) => {
+        isHostRef.current = nextIsHost;
+        setIsHost(nextIsHost);
+      },
     });
 
     netRef.current = net;
@@ -227,7 +231,8 @@ export default function App() {
       if (!invite) return;
       if (
         phaseRef.current === 'LOBBY' &&
-        net.lobbyName.trim().toLowerCase() === invite.lobbyName.trim().toLowerCase()
+        net.lobbyName.trim().toLowerCase() === invite.lobbyName.trim().toLowerCase() &&
+        net.lobbyPassword === invite.password.trim()
       ) {
         return;
       }
