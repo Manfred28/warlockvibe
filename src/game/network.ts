@@ -16,6 +16,7 @@ import {
   type WebRtcPeerStat,
 } from './diagnostics';
 import { MqttRoomRelay } from './mqttRelay';
+import { SnapshotPacker, SnapshotUnpacker } from './snapshotCodec';
 import {
   GameMode,
   LobbyMember,
@@ -231,6 +232,8 @@ export class P2PNetworkManager {
     string,
     { txId: string; total: number; chunks: string[]; received: number }
   >();
+  private snapshotPacker = new SnapshotPacker();
+  private snapshotUnpacker = new SnapshotUnpacker();
 
   constructor(callbacks: NetworkCallbacks) {
     this.callbacks = callbacks;
@@ -560,7 +563,7 @@ export class P2PNetworkManager {
             }
             this.directPeerIds.add(env.s);
             const approxBytes =
-              ch === 'snap' && this.rxSnapCount % 20 === 0 ? JSON.stringify(env.d).length : 0;
+              ch === 'snap' && this.rxSnapCount % 5 === 0 ? JSON.stringify(env.d).length : 0;
             this.receiveEnvelope(env, 'rtc', approxBytes);
           } else {
             // Fallback for unexpected raw payloads
@@ -586,28 +589,49 @@ export class P2PNetworkManager {
       this.room.onPeerJoin(({ peerId }) => {
         this.connected = true;
         diagnostics.recordEvent('rtc-join', `WebRTC peer joined (${peerId.slice(0, 6)})`);
-        const sendJoinSync = () => {
+        if (this.isHost) {
+          this.snapshotPacker.forceKeyframe();
+        }
+        const sendJoinSync = (includeAvatars: boolean) => {
           if (!this.room) return;
           if (!this.isHost) {
-            this.sendGuestHello();
+            this.sendControl(
+              'hello',
+              { playerId: this.localId, name: this.localPlayerName },
+              peerId,
+              true
+            );
+            if (includeAvatars && this.localAvatarUrl) {
+              this.broadcastAvatar(this.localId, this.localAvatarUrl, {
+                rtcTarget: peerId,
+                skipMqtt: true,
+              });
+            }
           } else {
-            this.broadcastLobby(false);
-            this.sendControl('hello', {
-              playerId: this.localId,
-              name: this.localPlayerName,
-              fromHost: true,
-              hostCreatedAt: this.createdAt,
-              memberCount: this.members.length,
-              started: this.matchStarted,
-            });
-            for (const [pid, url] of this.avatars.entries()) {
-              this.broadcastAvatar(pid, url);
+            this.sendControl('lobby', this.buildWireLobbyPayload(false), peerId, true);
+            this.sendControl(
+              'hello',
+              {
+                playerId: this.localId,
+                name: this.localPlayerName,
+                fromHost: true,
+                hostCreatedAt: this.createdAt,
+                memberCount: this.members.length,
+                started: this.matchStarted,
+              },
+              peerId,
+              true
+            );
+            if (includeAvatars) {
+              for (const [pid, url] of this.avatars.entries()) {
+                this.broadcastAvatar(pid, url, { rtcTarget: peerId, skipMqtt: true });
+              }
             }
           }
         };
-        sendJoinSync();
+        sendJoinSync(false);
         // Follow-up sync beats Trystero's hsready activation race window between peers
-        window.setTimeout(sendJoinSync, 400);
+        window.setTimeout(() => sendJoinSync(true), 400);
         this.updateStatusDisplay();
       });
 
@@ -822,9 +846,7 @@ export class P2PNetworkManager {
   public startMatch(): void {
     if (!this.isHost) return;
     this.matchStarted = true;
-    for (const [pid, url] of this.avatars.entries()) {
-      this.broadcastAvatar(pid, url);
-    }
+    this.snapshotPacker.reset();
     const wirePayload = this.buildWireLobbyPayload(true);
     this.sendControl('start', wirePayload);
     this.callbacks.onMatchStart(this.buildLobbyPayload(true));
@@ -883,9 +905,10 @@ export class P2PNetworkManager {
       .filter((m) => !m.isBot && m.id !== this.localId && !this.isPeerDirectActive(m.id))
       .map((m) => m.id);
     const hasUrgentEvent = (snap.soundCues?.length ?? 0) > 0;
+    const packed = this.snapshotPacker.pack(snap);
     this.txSnapCount++;
     this.recordRateTick(true);
-    this.sendRealtime('snap', snap, relayPeerIds.length > 0, hasUrgentEvent, undefined, relayPeerIds);
+    this.sendRealtime('snap', packed, relayPeerIds.length > 0, hasUrgentEvent, undefined, relayPeerIds);
   }
 
   public sendShopBuy(key: UpgradeKey): void {
@@ -952,6 +975,8 @@ export class P2PNetworkManager {
     this.seenControlSeqs.clear();
     this.lastStreamSeq.clear();
     this.avatarBuffers.clear();
+    this.snapshotPacker.reset();
+    this.snapshotUnpacker.reset();
     this.resetTelemetry();
     this.connected = false;
     this.matchStarted = false;
@@ -1129,22 +1154,33 @@ export class P2PNetworkManager {
     this.callbacks.onLobbyUpdate(this.buildLobbyPayload(started));
   }
 
-  private broadcastAvatar(playerId: string, avatarUrl: string | null): void {
+  private broadcastAvatar(
+    playerId: string,
+    avatarUrl: string | null,
+    options?: { rtcTarget?: string; skipMqtt?: boolean }
+  ): void {
+    const rtcTarget = options?.rtcTarget;
+    const skipMqtt = Boolean(options?.skipMqtt);
     if (!avatarUrl) {
-      this.sendControl('avatar', { playerId, clear: true } satisfies AvatarChunkMsg);
+      this.sendControl('avatar', { playerId, clear: true } satisfies AvatarChunkMsg, rtcTarget, skipMqtt);
       return;
     }
     const txId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const total = Math.max(1, Math.ceil(avatarUrl.length / AVATAR_CHUNK_SIZE));
     for (let idx = 0; idx < total; idx++) {
       const chunk = avatarUrl.slice(idx * AVATAR_CHUNK_SIZE, (idx + 1) * AVATAR_CHUNK_SIZE);
-      this.sendControl('avatar', {
-        playerId,
-        txId,
-        idx,
-        total,
-        chunk,
-      } satisfies AvatarChunkMsg);
+      this.sendControl(
+        'avatar',
+        {
+          playerId,
+          txId,
+          idx,
+          total,
+          chunk,
+        } satisfies AvatarChunkMsg,
+        rtcTarget,
+        skipMqtt
+      );
     }
   }
 
@@ -1177,8 +1213,13 @@ export class P2PNetworkManager {
     }
   }
 
-  /** Sends reliable control messages across BroadcastChannel + WebRTC + all connected MQTT relays */
-  private sendControl(channel: string, data: unknown, rtcTarget?: string): void {
+  /** Sends reliable control messages across BroadcastChannel + WebRTC + (optionally) all connected MQTT relays */
+  private sendControl(
+    channel: string,
+    data: unknown,
+    rtcTarget?: string,
+    skipMqtt = false
+  ): void {
     const env: WireEnvelope = {
       ch: channel,
       s: this.localId,
@@ -1186,7 +1227,7 @@ export class P2PNetworkManager {
       d: data,
     };
 
-    if (this.bc) {
+    if (this.bc && !skipMqtt) {
       try {
         this.bc.postMessage(env);
       } catch {
@@ -1201,7 +1242,7 @@ export class P2PNetworkManager {
         .catch(() => {});
     }
 
-    if (this.mqtt) {
+    if (this.mqtt && !skipMqtt) {
       void this.mqtt.publish(JSON.stringify(env), true);
     }
   }
@@ -1429,11 +1470,8 @@ export class P2PNetworkManager {
             if (existing.name !== incomingName) {
               existing.name = incomingName;
             }
-            // ALWAYS reply with lobby sync in case the guest missed an earlier lobby packet
+            // Reply with lightweight lobby sync without re-flooding heavy avatars over MQTT
             this.broadcastLobby(false);
-            for (const [aid, url] of this.avatars.entries()) {
-              this.broadcastAvatar(aid, url);
-            }
             this.updateStatusDisplay();
             break;
           }
@@ -1452,8 +1490,10 @@ export class P2PNetworkManager {
           }
           this.connected = true;
           this.broadcastLobby(false);
+          const rtcTarget = this.playerToRtcPeerId.get(pid);
+          const skipMqttAvatars = Boolean(rtcTarget && this.isPeerDirectActive(pid));
           for (const [aid, url] of this.avatars.entries()) {
-            this.broadcastAvatar(aid, url);
+            this.broadcastAvatar(aid, url, { rtcTarget, skipMqtt: skipMqttAvatars });
           }
           this.updateStatusDisplay();
         } else if (!this.isHost && msg?.fromHost) {
@@ -1502,6 +1542,7 @@ export class P2PNetworkManager {
           }
         }
         this.matchStarted = true;
+        this.snapshotUnpacker.reset();
         this.members = payload.members.map((m) => ({
           ...m,
           avatarUrl: this.avatars.get(m.id),
@@ -1635,7 +1676,10 @@ export class P2PNetworkManager {
       }
       case 'snap': {
         if (this.isHost) return;
-        this.callbacks.onSnapshot(data as NetworkSnapshot);
+        const unpacked = this.snapshotUnpacker.unpack(data);
+        if (unpacked) {
+          this.callbacks.onSnapshot(unpacked);
+        }
         break;
       }
       case 'buy': {

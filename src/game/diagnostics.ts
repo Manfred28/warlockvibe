@@ -258,6 +258,7 @@ export class PerformanceDiagnostics {
   private secSnapCount = 0;
   private secSnapMaxGap = 0;
   private secSnapBytesSum = 0;
+  private secSnapBytesCount = 0;
   private secCorrSum = 0;
   private secCorrCount = 0;
 
@@ -300,6 +301,7 @@ export class PerformanceDiagnostics {
     this.secSnapCount = 0;
     this.secSnapMaxGap = 0;
     this.secSnapBytesSum = 0;
+    this.secSnapBytesCount = 0;
     this.secCorrSum = 0;
     this.secCorrCount = 0;
   }
@@ -321,7 +323,10 @@ export class PerformanceDiagnostics {
   public recordSnapshotArrival(gapMs: number, approxBytes: number): void {
     this.secSnapCount++;
     if (gapMs > this.secSnapMaxGap) this.secSnapMaxGap = gapMs;
-    this.secSnapBytesSum += approxBytes;
+    if (approxBytes > 0) {
+      this.secSnapBytesSum += approxBytes;
+      this.secSnapBytesCount++;
+    }
   }
 
   public recordInterpCorrection(px: number): void {
@@ -390,7 +395,9 @@ export class PerformanceDiagnostics {
         snapHz: Math.round((this.secSnapCount * 1000) / Math.max(1, elapsed)),
         snapMaxGapMs: Math.round(this.secSnapMaxGap),
         snapAvgBytes:
-          this.secSnapCount > 0 ? Math.round(this.secSnapBytesSum / this.secSnapCount) : 0,
+          this.secSnapBytesCount > 0
+            ? Math.round(this.secSnapBytesSum / this.secSnapBytesCount)
+            : 0,
         corrPxAvg:
           this.secCorrCount > 0 ? Math.round((this.secCorrSum / this.secCorrCount) * 10) / 10 : 0,
         phase,

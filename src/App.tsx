@@ -804,8 +804,10 @@ export default function App() {
         if (!isSoloRef.current && net) {
           if (isHostRef.current) {
             snapTickCounter++;
-            const snapInterval = engine.players.length > 4 ? 3 : 2;
-            if (snapTickCounter % snapInterval === 0 || cues.length > 0) {
+            const inCombat = engine.phase === 'PLAYING' || engine.phase === 'FELHOUND';
+            const snapInterval = !inCombat ? 10 : engine.players.length > 4 ? 3 : 2;
+            const phaseTransitioned = engine.phase !== phaseRef.current;
+            if (snapTickCounter % snapInterval === 0 || cues.length > 0 || phaseTransitioned) {
               net.sendSnapshot(engine.createSnapshot(cues));
             }
           } else {
