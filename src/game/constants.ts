@@ -101,19 +101,19 @@ export const BALL_THROW_SPEED = 580;
 export const BALL_THROW_GRACE = 0.28;
 export const BALL_PASS_COOLDOWN = 0.45;
 
-// Player Physics (Calmer, more tactical pace with lower dash CD & recovery tension)
+// Player Physics (Snappy acceleration to max speed, tactical pace & recovery tension)
 export const PLAYER_RADIUS = 19;
 export const PLAYER_BASE_HP = 100;
-export const PLAYER_MOVE_ACCEL = 1420;
+export const PLAYER_MOVE_ACCEL = 2650;
 export const PLAYER_MAX_SPEED = 182;
-export const PLAYER_FRICTION = 5.4;
+export const PLAYER_FRICTION = 6.2;
 export const PLAYER_KNOCKBACK_FRICTION = 2.6;
 export const DASH_SPEED = 520;
 export const DASH_DURATION = 0.135;
 export const DASH_INVULN_MAX_DURATION = 0.5;
 
 // Combat & Lava (Lower lava DPS creates real survival tension when knocked out!)
-export const LAVA_DPS = 36;
+export const LAVA_DPS = 29;
 export const LAVA_TICK_SOUND_INTERVAL = 0.3;
 export const LAST_HIT_CREDIT_WINDOW = 8.0;
 export const ROUND_BASE_GOLD = 3;
@@ -126,7 +126,7 @@ export const SUDDEN_DEATH_SHRINK_DURATION = 16; // Rapid lava close-in
 export const SUDDEN_DEATH_MIN_RADIUS = Math.round(ARENA_INITIAL_RADIUS * 0.3); // Down to 30% of map (~131px)
 export const METEOR_TELEGRAPH_TIME = 1.35;
 export const LAVA_PATCH_DURATION = 12.0;
-export const LAVA_BALL_CONTACT_DPS = 38;
+export const LAVA_BALL_CONTACT_DPS = 30;
 export const LAVA_BALL_PUSH_FORCE = 680;
 export const LAVA_BALL_BOOST_SIZE_MULT = 1.45;
 export const LAVA_BALL_BOOST_DMG_MULT = 1.35;
@@ -230,8 +230,8 @@ export const MODIFIER_META: Record<
 export const SKILL_SELECT_DURATION = 20;
 export const STEALTH_DURATION = 3.2;
 export const ICE_BLOCK_DURATION = 1.75; // Longer than Reflect Shield; reflects while frozen in place
-export const ROOT_ORB_SPEED = 520;
-export const ROOT_ORB_MAX_AGE = 0.58; // ~300px limited range
+export const ROOT_ORB_SPEED = 470;
+export const ROOT_ORB_MAX_AGE = 0.64; // ~300px limited range
 export const ROOT_ORB_RADIUS = 10;
 export const ROOT_ZONE_RADIUS = 56;
 export const ROOT_ZONE_DURATION = 3.0;
@@ -277,10 +277,10 @@ export function getSkillDef(key: SkillKey | null): SkillDefinition | null {
   return SKILL_DEFS.find((s) => s.key === key) ?? null;
 }
 
-// Fireball Base & Max-Level Perks (Slower, more deliberate projectile speeds)
+// Fireball Base & Max-Level Perks (Deliberate projectile speeds)
 export const FIREBALL_BASE_RADIUS = 13;
-export const FIREBALL_BASE_SPEED = 365;
-export const FIREBALL_MAX_AGE = 3.6;
+export const FIREBALL_BASE_SPEED = 330;
+export const FIREBALL_MAX_AGE = 4.0;
 export const FIREBALL_BASE_DAMAGE = 16;
 export const FIREBALL_BASE_KNOCKBACK = 490;
 export const FIREBALL_SPLASH_RADIUS_MULT = 2.9;
@@ -288,25 +288,25 @@ export const FIREBALL_SPLASH_MIN_RADIUS = 88;
 export const FIREBALL_SPLASH_DMG_RATIO = 0.58;
 export const FIREBALL_SPLASH_KB_RATIO = 0.54;
 export const FIREBALL_SPLASH_AUTO_RANGE = 470; // Auto-detonates after traveling this far
-export const FIREBALL_SPLASH_MAX_FUSE = 1.35; // Max flight seconds before auto-detonation
+export const FIREBALL_SPLASH_MAX_FUSE = 1.5; // Max flight seconds before auto-detonation
 export const FIREBALL_HOMING_TURN_RATE = 0.65; // Very slight forward-cone homing (rad/s)
 export const FIREBALL_DOUBLE_CAST_DELAY = 0.17; // Slight delay before second cast at Lv 3 Haste
 
 // Max-Level Reflect Bonus & Safe Ping-Pong Caps
-export const SHIELD_MAX_LV_SPEED_BONUS = 230;
+export const SHIELD_MAX_LV_SPEED_BONUS = 205;
 export const SHIELD_MAX_LV_SIZE_MULT = 1.14;
-export const REFLECT_MAX_SPEED = 1220;
+export const REFLECT_MAX_SPEED = 1100;
 export const REFLECT_MAX_RADIUS = 40;
 
 // Upgrade Level Curves (Index 0 = Base, 1 = Lv1, 2 = Lv2, 3 = Lv3)
 export const FIREBALL_RADIUS_BY_LEVEL = [13, 18.5, 25, 33] as const;
-export const FIREBALL_SPEED_BY_LEVEL = [365, 425, 490, 560] as const;
+export const FIREBALL_SPEED_BY_LEVEL = [330, 385, 440, 505] as const;
 export const FIREBALL_CD_BY_LEVEL = [1.75, 1.58, 1.41, 1.25] as const;
 export const MAX_HP_BY_LEVEL = [100, 125, 155, 200] as const;
 export const EXTRA_LIVES_BY_LEVEL = [0, 0, 0, 1] as const;
 export const EXTRA_LIFE_REVIVE_HP_RATIO = [0, 0, 0, 0.5] as const;
 export const DASH_CD_BY_LEVEL = [2.15, 1.78, 1.45, 1.15] as const;
-export const DASH_DURATION_BY_LEVEL = [0.135, 0.155, 0.175, 0.2] as const;
+export const DASH_DURATION_BY_LEVEL = [0.135, 0.1485, 0.162, 0.1755] as const; // +10% dash range per upgrade level
 export const DASH_KNOCKBACK_BY_LEVEL = [500, 585, 675, 770] as const;
 export const SHIELD_CD_BY_LEVEL = [4.7, 3.95, 3.3, 2.7] as const;
 export const SHIELD_DURATION_BY_LEVEL = [0.62, 0.69, 0.76, 0.84] as const;
@@ -328,7 +328,7 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
     shortLabel: 'Speed',
     description: 'Faster projectiles hit with much stronger knockback & clash power; max level adds slight homing.',
     prices: [1, 3, 5],
-    levelLabels: ['365 px/s', '425 px/s', '490 px/s', '560 px/s · Homing'],
+    levelLabels: ['330 px/s', '385 px/s', '440 px/s', '505 px/s · Homing'],
   },
   {
     key: 'fireballCooldown',
@@ -350,9 +350,9 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
     key: 'dashCooldown',
     name: 'Flame Step',
     shortLabel: 'Dash',
-    description: 'Shorter CD, longer dash & heavier knockback; max level grants dash invuln that cancels hit projectiles.',
+    description: 'Shorter CD, +10% dash range per level & heavier knockback; max level grants dash invuln that cancels hit projectiles.',
     prices: [1, 3, 5],
-    levelLabels: ['2.15s · 500 kb', '1.78s · +15% · 585 kb', '1.45s · +30% · 675 kb', '1.15s · +48% · Phase'],
+    levelLabels: ['2.15s · 500 kb', '1.78s · +10% rng · 585 kb', '1.45s · +20% rng · 675 kb', '1.15s · +30% rng · Phase'],
   },
   {
     key: 'shieldCooldown',

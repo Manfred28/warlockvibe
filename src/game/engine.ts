@@ -2138,7 +2138,7 @@ export class WarlockEngine {
 
       const speed = Math.hypot(p.vx, p.vy);
       const isKnockedBack = speed > PLAYER_MAX_SPEED + 40;
-      const accelScale = isKnockedBack ? 0.52 : 1.0;
+      const accelScale = isKnockedBack ? 0.28 : 1.0;
       p.vx += mx * PLAYER_MOVE_ACCEL * accelScale * dt;
       p.vy += my * PLAYER_MOVE_ACCEL * accelScale * dt;
 
