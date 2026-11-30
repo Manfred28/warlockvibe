@@ -1,5 +1,6 @@
 import React from 'react';
 import { Crown, RotateCcw, Home, Play, Sparkles } from 'lucide-react';
+import { isWarlockCombatMode } from '../game/constants';
 import { GameMode, PlayerState, RoundSummary } from '../game/types';
 import { PlayerUpgradesStrip } from './UpgradeIcons';
 
@@ -25,16 +26,18 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
   onReturnToTitle,
 }) => {
   const isFelhoundMode = gameMode === 'felhound';
+  const isLmsMode = gameMode === 'lms';
   const sorted = [...players].sort((a, b) => {
     if (a.id === winnerId) return -1;
     if (b.id === winnerId) return 1;
+    if (isLmsMode && b.wins !== a.wins) return b.wins - a.wins;
     return b.kills - a.kills;
   });
   const winner = players.find((p) => p.id === winnerId) ?? sorted[0];
 
   return (
-    <div className="fixed inset-0 z-40 bg-[#0b080d]/92 flex items-center justify-center p-6 select-none">
-      <div className="w-full max-w-[540px] bg-[#161119] border border-[#423028] rounded-lg p-7 text-center">
+    <div className="fixed inset-0 z-40 bg-[#0b080d]/92 flex items-center justify-center p-6 select-none overflow-y-auto">
+      <div className="w-full max-w-[540px] bg-[#161119] border border-[#423028] rounded-lg p-7 text-center my-auto">
         <div className="inline-flex items-center justify-center w-12 h-12 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-300 mb-3">
           <Crown className="w-6 h-6" />
         </div>
@@ -46,11 +49,13 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
           {summary?.reason ??
             (isFelhoundMode
               ? `First to ${targetKills} rounds in Hungry Hungry Felhound`
-              : `First to ${targetKills} kills in the Caldera`)}
+              : isLmsMode
+                ? `First to ${targetKills} round wins in Last Man Standing`
+                : `First to ${targetKills} kills in the Caldera`)}
         </p>
 
         {/* Final Leaderboard */}
-        <div className="mt-6 space-y-2 text-left">
+        <div className="mt-6 space-y-2 text-left max-h-[52vh] overflow-y-auto pr-1">
           {sorted.map((p, idx) => {
             const hasUpgrades =
               !isFelhoundMode && Object.values(p.upgrades).some((lvl) => lvl > 0);
@@ -76,17 +81,15 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
                       {p.name}
                     </span>
                   </div>
-                  <div className="font-mono-num text-xs flex items-center gap-4 shrink-0">
+                  <div className="font-mono-num text-xs flex items-center gap-3.5 shrink-0">
                     {!isFelhoundMode && <span className="text-amber-300">{p.gold}g left</span>}
+                    {isLmsMode && <span className="text-[#9e9186]">{p.kills}k</span>}
                     <span className="font-bold text-[#f5efe6] text-sm">
-                      {p.kills}{' '}
-                      {isFelhoundMode
-                        ? p.kills === 1
-                          ? 'Win'
-                          : 'Wins'
-                        : p.kills === 1
-                          ? 'Kill'
-                          : 'Kills'}
+                      {isLmsMode
+                        ? `${p.wins} ${p.wins === 1 ? 'Win' : 'Wins'}`
+                        : isFelhoundMode
+                          ? `${p.kills} ${p.kills === 1 ? 'Win' : 'Wins'}`
+                          : `${p.kills} ${p.kills === 1 ? 'Kill' : 'Kills'}`}
                     </span>
                   </div>
                 </div>
@@ -147,7 +150,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           Arena Paused
         </h2>
         <p className="mt-1.5 text-xs text-[#a5988d] font-mono-num">
-          WASD Move · LMB {gameMode === 'felhound' ? 'Pass Ball' : 'Fireball'} · Space Dash · RMB/E Shield
+          {gameMode === 'felhound'
+            ? 'WASD Move · LMB Pass Ball · Space Dash'
+            : 'WASD Move · LMB Fireball · Space Dash · RMB/E Shield'}
         </p>
 
         <div className="mt-6 flex flex-col gap-2.5">
@@ -160,7 +165,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <span>Resume Match</span>
           </button>
 
-          {isSoloMode && gameMode === 'warlock' && (
+          {isSoloMode && isWarlockCombatMode(gameMode) && (
             <button
               type="button"
               onClick={onTriggerFelhoundTest}

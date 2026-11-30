@@ -31,18 +31,18 @@ import {
   FELHOUND_BASE_SPEED_PER_SEC,
   FELHOUND_CONFUSE_DURATION,
   FELHOUND_DASH_CD_MULT,
-  FELHOUND_DRIFT_ACCEL,
-  FELHOUND_HIGH_SPEED_TURN_BONUS,
+  FELHOUND_FOCUS_ACCEL,
+  FELHOUND_FOCUS_RAMP_PER_SEC,
   FELHOUND_ICE_BASE_KB,
   FELHOUND_ICE_RAM_CD,
-  FELHOUND_LATERAL_ACCEL,
   FELHOUND_MAX_BASE_SPEED,
   FELHOUND_MAX_SPEED,
-  FELHOUND_MIN_TURN_RATE,
+  FELHOUND_PASS_DECAY_DURATION,
+  FELHOUND_PASS_DECAY_RATE,
   FELHOUND_RADIUS,
   FELHOUND_ROOT_SLOW_MULT,
   FELHOUND_SHIELD_CD_MULT,
-  FELHOUND_STRAIGHT_ACCEL,
+  FELHOUND_TURN_RATE,
   FIREBALL_BASE_RADIUS,
   FIREBALL_BASE_SPEED,
   FIREBALL_CD_BY_LEVEL,
@@ -58,12 +58,14 @@ import {
   FIREBALL_SPLASH_MIN_RADIUS,
   FIREBALL_SPLASH_RADIUS_MULT,
   FIXED_DT,
+  getArenaSizeConfig,
   getProjectileClashPower,
   getProjectileDamage,
   getProjectileKnockback,
   getSkillDef,
   getUpgradePrice,
   ICE_BLOCK_DURATION,
+  isWarlockCombatMode,
   KILL_GOLD_REWARD,
   LAST_HIT_CREDIT_WINDOW,
   LAVA_BALL_BOOST_DMG_MULT,
@@ -120,6 +122,7 @@ import {
   MeteorStrike,
   NetworkSnapshot,
   Particle,
+  PlayerCountOption,
   PlayerInput,
   PlayerState,
   Projectile,
@@ -136,6 +139,7 @@ import {
 export class WarlockEngine {
   public tick = 0;
   public gameMode: GameMode = 'warlock';
+  public maxPlayers: PlayerCountOption = 4;
   public phase: GamePhase = 'TITLE';
   public roundNumber = 1;
   public targetKills = 10;
@@ -148,6 +152,11 @@ export class WarlockEngine {
   public skillSelectTimer = SKILL_SELECT_DURATION;
   public arenaRadius = ARENA_INITIAL_RADIUS;
   public arenaMaxRadius = ARENA_INITIAL_RADIUS;
+  public arenaInitialRadius = ARENA_INITIAL_RADIUS;
+  public arenaMinRadius = ARENA_MIN_RADIUS;
+  public arenaSuddenDeathMinRadius = SUDDEN_DEATH_MIN_RADIUS;
+  public arenaShrinkDuration = ARENA_SHRINK_DURATION;
+  public felhoundArenaRadius = FELHOUND_ARENA_RADIUS;
   public roundTimer = 0;
   public felhoundElapsed = 0;
   public felhoundNextRoundTimer = 0;
@@ -222,10 +231,25 @@ export class WarlockEngine {
     targetKills: number,
     hostDelayFrames = 0,
     gameMode: GameMode = 'warlock',
-    options: MatchOptions = createDefaultMatchOptions()
+    options: MatchOptions = createDefaultMatchOptions(),
+    maxPlayers: PlayerCountOption = 4
   ): void {
     this.tick = 0;
     this.gameMode = gameMode;
+    const effectiveCap: PlayerCountOption =
+      Math.max(maxPlayers, members.length) >= 7
+        ? 8
+        : Math.max(maxPlayers, members.length) >= 5
+          ? 6
+          : 4;
+    this.maxPlayers = effectiveCap;
+    const sizeCfg = getArenaSizeConfig(effectiveCap);
+    this.arenaInitialRadius = sizeCfg.initialRadius;
+    this.arenaMinRadius = sizeCfg.minRadius;
+    this.arenaSuddenDeathMinRadius = sizeCfg.suddenDeathMinRadius;
+    this.arenaShrinkDuration = sizeCfg.shrinkDuration;
+    this.felhoundArenaRadius = sizeCfg.felhoundRadius;
+
     this.modifiersEnabled = options.modifiersEnabled;
     this.modifierChance = Math.max(0, Math.min(100, Math.round(options.modifierChance)));
     this.enabledModifiers = {
@@ -283,7 +307,7 @@ export class WarlockEngine {
         idx,
         avatar
       );
-      if (gameMode === 'warlock' && this.skillsEnabled && m.isBot) {
+      if (isWarlockCombatMode(gameMode) && this.skillsEnabled && m.isBot) {
         const chosenSkill = botSkillPool[botIdx % botSkillPool.length];
         botIdx++;
         const def = getSkillDef(chosenSkill);
@@ -300,12 +324,12 @@ export class WarlockEngine {
     } else if (this.skillsEnabled && this.players.some((p) => !p.isBot)) {
       this.phase = 'SKILL_SELECT';
       this.skillSelectTimer = SKILL_SELECT_DURATION;
-      this.arenaRadius = ARENA_INITIAL_RADIUS;
-      this.arenaMaxRadius = ARENA_INITIAL_RADIUS;
+      this.arenaRadius = this.arenaInitialRadius;
+      this.arenaMaxRadius = this.arenaInitialRadius;
       this.bannerText = 'Choose Your Skill';
       this.bannerSubtext = 'Locked for the entire match · Cannot be upgraded';
       const count = this.players.length;
-      const spawnDist = ARENA_INITIAL_RADIUS * 0.62;
+      const spawnDist = this.arenaInitialRadius * 0.64;
       this.players.forEach((p, idx) => {
         const angle = (idx / Math.max(1, count)) * Math.PI * 2 - Math.PI / 4;
         p.x = Math.cos(angle) * spawnDist;
@@ -361,6 +385,7 @@ export class WarlockEngine {
       livesRemaining: 0,
       maxLives: 0,
       kills: 0,
+      wins: 0,
       roundKills: 0,
       gold: 0,
       upgrades,
@@ -420,16 +445,18 @@ export class WarlockEngine {
 
   private spawnBushes(): void {
     this.bushes = [];
+    const scale = this.arenaInitialRadius / ARENA_INITIAL_RADIUS;
     // Outer edge: 2 large vertical rectangular hedges (left & right), seamlessly segmented so players traverse invisibly
-    const verticalYs = [-106, 0, 106];
-    for (const bx of [-300, 300]) {
+    const verticalYs = [-106, 0, 106].map((v) => Math.round(v * scale));
+    const vertHeight = Math.round(106 * scale);
+    for (const bx of [-300, 300].map((v) => Math.round(v * scale))) {
       for (const by of verticalYs) {
         this.bushes.push({
           id: this.nextHazardId++,
           x: bx,
           y: by,
-          width: 76,
-          height: 106,
+          width: 78,
+          height: vertHeight,
           state: 'intact',
           stateTimer: 0,
           maxTimer: 0,
@@ -439,15 +466,16 @@ export class WarlockEngine {
     }
 
     // Inner edge: 2 large horizontal rectangular hedges (top & bottom), wide enough to easily conceal & traverse
-    const horizontalXs = [-104, 0, 104];
-    for (const by of [-158, 158]) {
+    const horizontalXs = [-104, 0, 104].map((v) => Math.round(v * scale));
+    const horizWidth = Math.round(104 * scale);
+    for (const by of [-158, 158].map((v) => Math.round(v * scale))) {
       for (const bx of horizontalXs) {
         this.bushes.push({
           id: this.nextHazardId++,
           x: bx,
           y: by,
-          width: 104,
-          height: 76,
+          width: horizWidth,
+          height: 78,
           state: 'intact',
           stateTimer: 0,
           maxTimer: 0,
@@ -462,8 +490,8 @@ export class WarlockEngine {
     this.phase = 'PLAYING';
     this.isTiebreakerRound = false;
     this.tiebreakerContenderIds = [];
-    this.arenaRadius = ARENA_INITIAL_RADIUS;
-    this.arenaMaxRadius = ARENA_INITIAL_RADIUS;
+    this.arenaRadius = this.arenaInitialRadius;
+    this.arenaMaxRadius = this.arenaInitialRadius;
     this.roundTimer = 0;
     this.felhoundElapsed = 0;
     this.looseBallTimer = 0;
@@ -528,7 +556,7 @@ export class WarlockEngine {
 
     const isFelhoundMod = this.hasModifier('felhound_arena');
     const count = this.players.length;
-    const spawnDist = ARENA_INITIAL_RADIUS * 0.62;
+    const spawnDist = this.arenaInitialRadius * 0.64;
     this.players.forEach((p, idx) => {
       const angle = (idx / Math.max(1, count)) * Math.PI * 2 - Math.PI / 4;
       p.x = Math.cos(angle) * spawnDist;
@@ -591,6 +619,8 @@ export class WarlockEngine {
         baseSpeed: FELHOUND_BASE_SPEED,
         maxSpeed: FELHOUND_MAX_SPEED,
         targetPlayerId: firstHolder.id,
+        focusTime: 0,
+        decayTimer: 0,
         chompTimer: 0,
         stridePhase: 0,
         angerLevel: 0,
@@ -623,8 +653,8 @@ export class WarlockEngine {
     this.phase = 'PLAYING';
     this.isTiebreakerRound = true;
     this.tiebreakerContenderIds = [...contenderIds];
-    this.arenaRadius = ARENA_INITIAL_RADIUS;
-    this.arenaMaxRadius = ARENA_INITIAL_RADIUS;
+    this.arenaRadius = this.arenaInitialRadius;
+    this.arenaMaxRadius = this.arenaInitialRadius;
     this.roundTimer = 0;
     this.felhoundElapsed = 0;
     this.looseBallTimer = 0;
@@ -653,7 +683,7 @@ export class WarlockEngine {
 
     const contenderSet = new Set(contenderIds);
     const contenders = this.players.filter((p) => contenderSet.has(p.id));
-    const spawnDist = ARENA_INITIAL_RADIUS * 0.62;
+    const spawnDist = this.arenaInitialRadius * 0.64;
     let cIdx = 0;
 
     for (const p of this.players) {
@@ -723,8 +753,8 @@ export class WarlockEngine {
     if (roundNum !== undefined) {
       this.roundNumber = roundNum;
     }
-    this.arenaRadius = FELHOUND_ARENA_RADIUS;
-    this.arenaMaxRadius = FELHOUND_ARENA_RADIUS;
+    this.arenaRadius = this.felhoundArenaRadius;
+    this.arenaMaxRadius = this.felhoundArenaRadius;
     this.felhoundElapsed = 0;
     this.felhoundNextRoundTimer = 0;
     this.countdownTimer = 2.1;
@@ -736,8 +766,8 @@ export class WarlockEngine {
         : 'Hungry Hungry Felhound!';
     this.bannerSubtext =
       this.gameMode === 'felhound'
-        ? `Last warlock standing wins the round · First to ${this.targetKills}`
-        : 'No lava · Kite the hound & pass the ball (LMB) to survive';
+        ? `No shield · Last warlock standing wins the round · First to ${this.targetKills}`
+        : 'No lava · No shield · Kite the hound & pass the ball (LMB)';
     this.activeModifiers = [];
     this.mayhemTriggered = false;
     this.projectiles = [];
@@ -756,7 +786,7 @@ export class WarlockEngine {
     );
 
     const contenders = this.players.filter((p) => activeIds.has(p.id));
-    const spawnDist = FELHOUND_ARENA_RADIUS * 0.68;
+    const spawnDist = this.felhoundArenaRadius * 0.68;
 
     let contenderIdx = 0;
     for (const p of this.players) {
@@ -813,6 +843,8 @@ export class WarlockEngine {
       baseSpeed: FELHOUND_BASE_SPEED,
       maxSpeed: FELHOUND_MAX_SPEED,
       targetPlayerId: firstHolder?.id ?? null,
+      focusTime: 0,
+      decayTimer: 0,
       chompTimer: 0,
       stridePhase: 0,
       angerLevel: 0,
@@ -1007,11 +1039,11 @@ export class WarlockEngine {
 
     // Continuously shrink safe basalt arena (Sudden Death shrinks much faster & down to 30%!)
     const isSuddenDeath = this.hasModifier('sudden_death');
-    const shrinkDuration = isSuddenDeath ? SUDDEN_DEATH_SHRINK_DURATION : ARENA_SHRINK_DURATION;
-    const minRadius = isSuddenDeath ? SUDDEN_DEATH_MIN_RADIUS : ARENA_MIN_RADIUS;
+    const shrinkDuration = isSuddenDeath ? SUDDEN_DEATH_SHRINK_DURATION : this.arenaShrinkDuration;
+    const minRadius = isSuddenDeath ? this.arenaSuddenDeathMinRadius : this.arenaMinRadius;
     const progress = Math.min(1, this.roundTimer / shrinkDuration);
     const eased = progress * 0.74 + progress * progress * 0.26;
-    this.arenaRadius = ARENA_INITIAL_RADIUS - (ARENA_INITIAL_RADIUS - minRadius) * eased;
+    this.arenaRadius = this.arenaMaxRadius - (this.arenaMaxRadius - minRadius) * eased;
 
     this.stepRootZones(dt);
     this.stepModifiers(dt);
@@ -1216,7 +1248,7 @@ export class WarlockEngine {
       }
 
       // Soft outer leash so loose ball doesn't fly off-screen forever (no stone wall!)
-      const leashR = ARENA_INITIAL_RADIUS + 150;
+      const leashR = this.arenaMaxRadius + 150;
       const bDist = Math.hypot(ball.x, ball.y);
       if (bDist > leashR) {
         const nx = ball.x / bDist;
@@ -1267,6 +1299,7 @@ export class WarlockEngine {
               alpha: 0.95,
             });
           } else {
+            const switchedTarget = fel.targetPlayerId !== null && fel.targetPlayerId !== p.id;
             ball.holderId = p.id;
             ball.vx = 0;
             ball.vy = 0;
@@ -1278,6 +1311,10 @@ export class WarlockEngine {
               p.lastDamagedTimer = LAST_HIT_CREDIT_WINDOW;
             }
             fel.targetPlayerId = p.id;
+            if (switchedTarget) {
+              fel.focusTime = 0;
+              fel.decayTimer = FELHOUND_PASS_DECAY_DURATION;
+            }
             this.looseBallTimer = 0;
             this.emitSound('goldenOrb');
             this.spawnBurst(p.x, p.y, 14, '#fde047', 180, 3.5);
@@ -1288,7 +1325,7 @@ export class WarlockEngine {
       }
     }
 
-    // 2. Step the Felhound in Warlock Caldera (no wall reset; reacts to Ice Block, Root, Stealth!)
+    // 2. Step the Felhound in Warlock Caldera (delayed turn speed, no speed loss on turns, focus ramp & pass decay!)
     fel.chompTimer = Math.max(0, fel.chompTimer - dt);
     fel.confusedTimer = Math.max(0, fel.confusedTimer - dt);
     fel.rootedSlowTimer = Math.max(0, fel.rootedSlowTimer - dt);
@@ -1311,7 +1348,9 @@ export class WarlockEngine {
       ? this.players.find((p) => p.id === ball.holderId && p.alive) ?? null
       : null;
 
-    fel.targetPlayerId = targetHolder?.id ?? null;
+    if (targetHolder) {
+      fel.targetPlayerId = targetHolder.id;
+    }
 
     // Ice Block on ball holder enrages the Felhound!
     const holderFrozen = Boolean(targetHolder && targetHolder.iceBlockTimer > 0);
@@ -1324,86 +1363,49 @@ export class WarlockEngine {
 
     const chaseX = targetHolder ? targetHolder.x : ball.x;
     const chaseY = targetHolder ? targetHolder.y : ball.y;
-    const desiredAngle = Math.atan2(chaseY - fel.y, chaseX - fel.x);
-
-    const curVelMag = Math.hypot(fel.vx, fel.vy);
-    let velAngle = curVelMag > 1 ? Math.atan2(fel.vy, fel.vx) : fel.angle;
+    const toX = chaseX - fel.x;
+    const toY = chaseY - fel.y;
+    const distToTarget = Math.max(1, Math.hypot(toX, toY));
+    const desiredAngle = Math.atan2(toY, toX);
 
     if (fel.confusedTimer > 0) {
-      // Confused by Stealth for 1.0s: wanders aimlessly before resuming chase
-      velAngle += Math.sin(this.felhoundElapsed * 10.5) * 4.1 * dt;
-      fel.angle = velAngle;
-      const confusedSpeed = Math.min(fel.speed, fel.baseSpeed * 0.85);
+      // Confused by Stealth for 1.0s: wanders aimlessly without losing momentum
+      fel.angle += Math.sin(this.felhoundElapsed * 10.5) * 4.1 * dt;
       const slowMult = fel.rootedSlowTimer > 0 ? FELHOUND_ROOT_SLOW_MULT : 1.0;
-      fel.vx = Math.cos(velAngle) * confusedSpeed * slowMult;
-      fel.vy = Math.sin(velAngle) * confusedSpeed * slowMult;
+      fel.vx = Math.cos(fel.angle) * fel.speed * slowMult;
+      fel.vy = Math.sin(fel.angle) * fel.speed * slowMult;
     } else {
-      const toX = chaseX - fel.x;
-      const toY = chaseY - fel.y;
-      const distToTarget = Math.max(1, Math.hypot(toX, toY));
-      const dirX = toX / distToTarget;
-      const dirY = toY / distToTarget;
-
-      let velDiff = desiredAngle - velAngle;
-      while (velDiff > Math.PI) velDiff -= Math.PI * 2;
-      while (velDiff < -Math.PI) velDiff += Math.PI * 2;
-
-      const alignment = Math.cos(velDiff);
-      const maxSpdCap = fel.maxSpeed + fel.angerLevel * 20;
-      if (alignment > 0.68) {
-        // Lined up: surge straight toward the target!
-        const straightFactor = (alignment - 0.68) / 0.32;
-        fel.speed = Math.min(
-          maxSpdCap,
-          fel.speed + (FELHOUND_DRIFT_ACCEL + straightFactor * FELHOUND_STRAIGHT_ACCEL) * dt
-        );
-      } else if (alignment > 0.35) {
-        // Gentle curve: maintain momentum with slight build
-        fel.speed = Math.min(maxSpdCap, fel.speed + FELHOUND_DRIFT_ACCEL * 0.45 * dt);
-      } else {
-        // Sharp turn in open lava arena (no wall crash): brake excess drift speed so hound whips back in instead of orbiting!
-        const cornerTarget = fel.baseSpeed * 1.02;
-        if (fel.speed > cornerTarget) {
-          fel.speed = Math.max(cornerTarget, fel.speed - 290 * dt);
-        }
+      // Speed slowly decays for a bit after another player catches the ball; otherwise accelerates as it focuses one target!
+      if (fel.decayTimer > 0) {
+        fel.decayTimer = Math.max(0, fel.decayTimer - dt);
+        fel.speed = Math.max(fel.baseSpeed, fel.speed - FELHOUND_PASS_DECAY_RATE * dt);
+      } else if (targetHolder) {
+        fel.focusTime += dt;
+        const focusAccel =
+          FELHOUND_FOCUS_ACCEL + Math.min(95, fel.focusTime * FELHOUND_FOCUS_RAMP_PER_SEC);
+        const maxSpdCap = fel.maxSpeed + fel.angerLevel * 20;
+        fel.speed = Math.min(maxSpdCap, fel.speed + focusAccel * dt);
       }
 
-      const baseDriftTurn = FELHOUND_LATERAL_ACCEL / Math.max(150, fel.speed);
-      const highSpeedFactor = Math.max(0, Math.min(1, (fel.speed - 240) / (fel.maxSpeed - 240)));
-      const closeTurnBonus = distToTarget < 240 ? ((240 - distToTarget) / 240) * 4.2 : 0;
-      const minActiveTurn =
-        2.55 + highSpeedFactor * 1.9 + closeTurnBonus + fel.angerLevel * 0.75;
-      const maxVelTurn = Math.max(baseDriftTurn, minActiveTurn) * dt;
-      if (Math.abs(velDiff) <= maxVelTurn) {
-        velAngle = desiredAngle;
-      } else {
-        velAngle += Math.sign(velDiff) * maxVelTurn;
-      }
+      // Delayed turn speed: smoothly rotates heading toward target without losing movement speed!
+      let angleDiff = desiredAngle - fel.angle;
+      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
-      let bodyDiff = desiredAngle - fel.angle;
-      while (bodyDiff > Math.PI) bodyDiff -= Math.PI * 2;
-      while (bodyDiff < -Math.PI) bodyDiff += Math.PI * 2;
-      const bodyTurn = 5.4 * dt;
-      fel.angle =
-        Math.abs(bodyDiff) <= bodyTurn ? desiredAngle : fel.angle + Math.sign(bodyDiff) * bodyTurn;
-      let slip = fel.angle - velAngle;
-      while (slip > Math.PI) slip -= Math.PI * 2;
-      while (slip < -Math.PI) slip += Math.PI * 2;
-      if (Math.abs(slip) > 0.42) {
-        fel.angle = velAngle + Math.sign(slip) * 0.42;
+      const speedTurnScale = 1 + Math.max(0, (fel.speed - 220) / 340) * 0.55;
+      const closeTurnBonus = distToTarget < 165 ? ((165 - distToTarget) / 165) * 1.45 : 0;
+      const maxTurn =
+        (FELHOUND_TURN_RATE * speedTurnScale + closeTurnBonus + fel.angerLevel * 0.65) * dt;
+      if (Math.abs(angleDiff) <= maxTurn) {
+        fel.angle = desiredAngle;
+      } else {
+        fel.angle += Math.sign(angleDiff) * maxTurn;
       }
 
       const slowMult = fel.rootedSlowTimer > 0 ? FELHOUND_ROOT_SLOW_MULT : 1.0;
       const moveSpd = fel.speed * slowMult;
-      fel.vx = Math.cos(velAngle) * moveSpd;
-      fel.vy = Math.sin(velAngle) * moveSpd;
-
-      // Direct inward pull when circling close so Felhound NEVER infinitely orbits a player in Warlock Arena
-      if (distToTarget < 210 && Math.abs(velDiff) > 0.52) {
-        const pull = Math.min(0.65, 4.4 * dt);
-        fel.vx = fel.vx * (1 - pull) + dirX * moveSpd * pull;
-        fel.vy = fel.vy * (1 - pull) + dirY * moveSpd * pull;
-      }
+      fel.vx = Math.cos(fel.angle) * moveSpd;
+      fel.vy = Math.sin(fel.angle) * moveSpd;
     }
 
     fel.x += fel.vx * dt;
@@ -1411,7 +1413,7 @@ export class WarlockEngine {
     fel.stridePhase += dt * (Math.hypot(fel.vx, fel.vy) / 26);
 
     // Soft world boundary (NO stone wall, freely crosses lava!)
-    const maxWorld = ARENA_INITIAL_RADIUS + 185;
+    const maxWorld = this.arenaMaxRadius + 185;
     const felDist = Math.hypot(fel.x, fel.y);
     if (felDist > maxWorld) {
       fel.x = (fel.x / felDist) * maxWorld;
@@ -1419,14 +1421,21 @@ export class WarlockEngine {
     }
 
     // Visual trail particles
-    if ((fel.speed > fel.baseSpeed + 35 || fel.angerLevel > 0.2) && this.tick % 2 === 0) {
+    if ((fel.speed > fel.baseSpeed + 28 || fel.angerLevel > 0.2) && this.tick % 2 === 0) {
       this.particles.push({
-        x: fel.x - Math.cos(velAngle) * 18 + (Math.random() - 0.5) * 16,
-        y: fel.y - Math.sin(velAngle) * 18 + (Math.random() - 0.5) * 16,
+        x: fel.x - Math.cos(fel.angle) * 18 + (Math.random() - 0.5) * 16,
+        y: fel.y - Math.sin(fel.angle) * 18 + (Math.random() - 0.5) * 16,
         vx: -fel.vx * 0.22 + (Math.random() - 0.5) * 60,
         vy: -fel.vy * 0.22 + (Math.random() - 0.5) * 60,
         radius: 2.5 + Math.random() * 2.8,
-        color: fel.angerLevel > 0.2 ? '#ef4444' : fel.rootedSlowTimer > 0 ? '#34d399' : '#c084fc',
+        color:
+          fel.angerLevel > 0.2
+            ? '#ef4444'
+            : fel.decayTimer > 0
+              ? '#93c5fd'
+              : fel.rootedSlowTimer > 0
+                ? '#34d399'
+                : '#c084fc',
         alpha: 0.88,
         life: 0.28,
         maxLife: 0.28,
@@ -1464,9 +1473,8 @@ export class WarlockEngine {
           const ramKb = FELHOUND_ICE_BASE_KB + fel.angerLevel * 175;
           p.vx += outX * ramKb;
           p.vy += outY * ramKb;
-          // Slight recoil so the furious hound winds up for the next slam
-          fel.vx = -outX * 150;
-          fel.vy = -outY * 150;
+          fel.x -= outX * 14;
+          fel.y -= outY * 14;
 
           this.emitSound('bump');
           this.triggerShake(8.5);
@@ -1507,11 +1515,9 @@ export class WarlockEngine {
           nextHolder.invulnTimer = Math.max(nextHolder.invulnTimer, 0.85);
           nextHolder.fireballCd = nextHolder.fireballMaxCd;
           fel.targetPlayerId = nextHolder.id;
-          fel.speed = fel.baseSpeed;
+          fel.focusTime = 0;
+          fel.decayTimer = FELHOUND_PASS_DECAY_DURATION;
           fel.angerLevel = 0;
-          const towardNext = Math.atan2(nextHolder.y - fel.y, nextHolder.x - fel.x);
-          fel.vx = Math.cos(towardNext) * fel.speed;
-          fel.vy = Math.sin(towardNext) * fel.speed;
           this.pushKillFeed(`${nextHolder.name} has the Ball!`, '#fde047');
         } else {
           ball.holderId = null;
@@ -1642,7 +1648,7 @@ export class WarlockEngine {
       if (this.lavaBallSpawnTimer <= 0 && this.lavaBalls.length < 4) {
         this.lavaBallSpawnTimer = 2.35 + Math.random() * 1.1;
         const entryAngle = Math.random() * Math.PI * 2;
-        const spawnR = ARENA_INITIAL_RADIUS + 85;
+        const spawnR = this.arenaMaxRadius + 85;
         const sx = Math.cos(entryAngle) * spawnR;
         const sy = Math.sin(entryAngle) * spawnR;
 
@@ -1733,7 +1739,7 @@ export class WarlockEngine {
         }
       }
 
-      if (lb.age >= lb.maxAge || Math.hypot(lb.x, lb.y) > ARENA_INITIAL_RADIUS + 260) {
+      if (lb.age >= lb.maxAge || Math.hypot(lb.x, lb.y) > this.arenaMaxRadius + 260) {
         this.lavaBalls.splice(i, 1);
       }
     }
@@ -1911,7 +1917,7 @@ export class WarlockEngine {
 
       let nx = p.x + Math.cos(angle) * travelDist;
       let ny = p.y + Math.sin(angle) * travelDist;
-      const maxBlinkWorld = ARENA_INITIAL_RADIUS + 150;
+      const maxBlinkWorld = this.arenaMaxRadius + 150;
       const destDist = Math.hypot(nx, ny);
       if (destDist > maxBlinkWorld) {
         nx = (nx / destDist) * maxBlinkWorld;
@@ -2021,7 +2027,7 @@ export class WarlockEngine {
         p.vx = 0;
         p.vy = 0;
       }
-      const maxWorld = ARENA_INITIAL_RADIUS + 185;
+      const maxWorld = this.arenaMaxRadius + 185;
       const dC = Math.hypot(p.x, p.y);
       if (dC > maxWorld) {
         p.x = (p.x / dC) * maxWorld;
@@ -2152,7 +2158,7 @@ export class WarlockEngine {
     p.x += p.vx * dt;
     p.y += p.vy * dt;
 
-    const maxWorldDist = ARENA_INITIAL_RADIUS + 185;
+    const maxWorldDist = this.arenaMaxRadius + 185;
     const distFromCenter = Math.hypot(p.x, p.y);
     if (distFromCenter > maxWorldDist) {
       const nx = p.x / distFromCenter;
@@ -2398,7 +2404,7 @@ export class WarlockEngine {
       }
 
       const expiredInFlight = proj.age >= proj.maxAge;
-      const outOfBounds = Math.hypot(proj.x, proj.y) > ARENA_INITIAL_RADIUS + 340;
+      const outOfBounds = Math.hypot(proj.x, proj.y) > this.arenaMaxRadius + 340;
       if (expiredInFlight || outOfBounds) {
         if (proj.kind === 'root_orb') {
           this.spawnRootZone(proj.x, proj.y, proj.ownerId, proj.color);
@@ -2830,9 +2836,18 @@ export class WarlockEngine {
       killer.kills += 1;
       killer.roundKills += 1;
       killer.gold += KILL_GOLD_REWARD;
-      this.spawnFloatingText(killer.x, killer.y - 32, '+1 KILL · +1g', '#fde047', 1.15);
+      this.spawnFloatingText(
+        killer.x,
+        killer.y - 32,
+        this.gameMode === 'lms' ? '+1g KILL' : '+1 KILL · +1g',
+        '#fde047',
+        1.15
+      );
       const verb = byLava ? 'cast into lava' : 'incinerated';
       this.pushKillFeed(`${killer.name} ${verb} ${victim.name}`, killer.color);
+    } else if (this.gameMode === 'lms') {
+      this.spawnFloatingText(victim.x, victim.y - 34, 'ELIMINATED', '#f87171', 1.2);
+      this.pushKillFeed(`${victim.name} fell into lava`, '#f87171');
     } else {
       victim.kills -= 1;
       this.spawnFloatingText(victim.x, victim.y - 34, '-1 SUICIDE', '#f87171', 1.2);
@@ -2986,24 +3001,8 @@ export class WarlockEngine {
         p.aimAngle = Math.atan2(aimDy, aimDx);
       }
 
-      // Reflect Shield can deflect incoming thrown passes!
-      if (input.shield && p.shieldCd <= 0 && p.shieldTimer <= 0) {
-        p.shieldTimer = p.shieldMaxDuration;
-        p.shieldCd = p.shieldMaxCd;
-        this.emitSound('shield');
-        this.shockwaves.push({
-          x: p.x,
-          y: p.y,
-          radius: p.radius + 4,
-          maxRadius: p.radius + 26,
-          color: '#38bdf8',
-          lineWidth: 2.5,
-          alpha: 0.85,
-        });
-      }
-      if (p.shieldTimer > 0) {
-        p.shieldTimer = Math.max(0, p.shieldTimer - dt);
-      }
+      // No Reflect Shield in standalone Hungry Hungry Felhound mode!
+      p.shieldTimer = 0;
 
       // Dash for kiting escapes
       if (input.dash && p.dashCd <= 0 && p.dashTimer <= 0) {
@@ -3062,7 +3061,7 @@ export class WarlockEngine {
       p.y += p.vy * dt;
 
       // Solid circular arena wall (NO LAVA!)
-      const maxR = FELHOUND_ARENA_RADIUS - p.radius - 4;
+      const maxR = this.arenaMaxRadius - p.radius - 4;
       const dist = Math.hypot(p.x, p.y);
       if (dist > maxR) {
         const nx = p.x / dist;
@@ -3166,7 +3165,7 @@ export class WarlockEngine {
       }
 
       // Bounce off arena rim
-      const maxBallR = FELHOUND_ARENA_RADIUS - ball.radius - 4;
+      const maxBallR = this.arenaMaxRadius - ball.radius - 4;
       const bDist = Math.hypot(ball.x, ball.y);
       if (bDist > maxBallR) {
         const nx = ball.x / bDist;
@@ -3181,61 +3180,35 @@ export class WarlockEngine {
         }
       }
 
-      // Check player catch or Reflect Shield parry!
+      // Check player catch (no Reflect Shield in standalone Felhound mode!)
       for (const p of this.players) {
         if (!p.alive) continue;
         if (p.id === ball.lastThrowerId && ball.throwGraceTimer > 0) continue;
 
-        const shieldActive = p.shieldTimer > 0;
-        const catchDist = (shieldActive ? p.radius + 14 : p.radius + 6) + ball.radius;
+        const catchDist = p.radius + 6 + ball.radius;
         const d = Math.hypot(p.x - ball.x, p.y - ball.y);
         if (d <= catchDist) {
-          if (shieldActive) {
-            // Parry the hot potato ball right back toward aim!
-            const pSpd = Math.hypot(p.vx, p.vy);
-            const boostSpd = Math.min(980, BALL_THROW_SPEED + pSpd * 0.65);
-            const dirX = Math.cos(p.aimAngle);
-            const dirY = Math.sin(p.aimAngle);
-            ball.lastThrowerId = p.id;
-            ball.throwGraceTimer = BALL_THROW_GRACE;
-            ball.vx = dirX * boostSpd;
-            ball.vy = dirY * boostSpd;
-            ball.speed = boostSpd;
-            ball.x = p.x + dirX * (p.radius + ball.radius + 15);
-            ball.y = p.y + dirY * (p.radius + ball.radius + 15);
-            this.looseBallTimer = 0;
-            this.hitstopTimer = 0.04;
-            this.triggerShake(7);
-            this.emitSound(p.dashTimer > 0 ? 'superReflect' : 'reflect');
-            this.spawnFloatingText(p.x, p.y - 30, 'PARRY PASS!', '#7dd3fc', 1.15);
-            this.shockwaves.push({
-              x: p.x,
-              y: p.y,
-              radius: p.radius + 6,
-              maxRadius: 72,
-              color: '#38bdf8',
-              lineWidth: 3,
-              alpha: 0.95,
-            });
-          } else {
-            // Caught the ball! Felhound switches target to this player!
-            ball.holderId = p.id;
-            ball.vx = 0;
-            ball.vy = 0;
-            ball.speed = 0;
-            p.fireballCd = BALL_PASS_COOLDOWN;
-            fel.targetPlayerId = p.id;
-            this.looseBallTimer = 0;
-            this.emitSound('goldenOrb');
-            this.spawnBurst(p.x, p.y, 14, '#fde047', 180, 3.5);
-            this.spawnFloatingText(p.x, p.y - 28, 'HOUND TARGET!', '#fde047', 1.1);
+          const switchedTarget = fel.targetPlayerId !== null && fel.targetPlayerId !== p.id;
+          ball.holderId = p.id;
+          ball.vx = 0;
+          ball.vy = 0;
+          ball.speed = 0;
+          p.fireballCd = BALL_PASS_COOLDOWN;
+          fel.targetPlayerId = p.id;
+          if (switchedTarget) {
+            fel.focusTime = 0;
+            fel.decayTimer = FELHOUND_PASS_DECAY_DURATION;
           }
+          this.looseBallTimer = 0;
+          this.emitSound('goldenOrb');
+          this.spawnBurst(p.x, p.y, 14, '#fde047', 180, 3.5);
+          this.spawnFloatingText(p.x, p.y - 28, 'HOUND TARGET!', '#fde047', 1.1);
           break;
         }
       }
     }
 
-    // 3. Step the Drifting, Straight-Line Charging Felhound!
+    // 3. Step the Felhound: delayed turn speed, NO speed loss on turns, faster the longer it focuses one player, slow decay after pass!
     fel.chompTimer = Math.max(0, fel.chompTimer - dt);
 
     // Base speed steadily rises as the round goes on
@@ -3243,80 +3216,65 @@ export class WarlockEngine {
       FELHOUND_MAX_BASE_SPEED,
       FELHOUND_BASE_SPEED + this.felhoundElapsed * FELHOUND_BASE_SPEED_PER_SEC
     );
-    fel.speed = Math.max(fel.speed, fel.baseSpeed);
 
     const targetHolder = ball.holderId
       ? this.players.find((p) => p.id === ball.holderId && p.alive) ?? null
       : null;
 
-    fel.targetPlayerId = targetHolder?.id ?? null;
+    if (targetHolder) {
+      if (fel.targetPlayerId !== targetHolder.id) {
+        fel.targetPlayerId = targetHolder.id;
+        fel.focusTime = 0;
+        fel.decayTimer = FELHOUND_PASS_DECAY_DURATION;
+      }
+    } else {
+      fel.targetPlayerId = null;
+    }
+
+    if (fel.decayTimer > 0) {
+      fel.decayTimer = Math.max(0, fel.decayTimer - dt);
+      fel.speed = Math.max(fel.baseSpeed, fel.speed - FELHOUND_PASS_DECAY_RATE * dt);
+    } else if (targetHolder) {
+      fel.focusTime += dt;
+      const accel = FELHOUND_FOCUS_ACCEL + fel.focusTime * FELHOUND_FOCUS_RAMP_PER_SEC;
+      fel.speed = Math.min(fel.maxSpeed, Math.max(fel.baseSpeed, fel.speed + accel * dt));
+    } else {
+      fel.speed = Math.max(fel.baseSpeed, fel.speed);
+    }
+
     const chaseX = targetHolder ? targetHolder.x : ball.x;
     const chaseY = targetHolder ? targetHolder.y : ball.y;
-
     const toDx = chaseX - fel.x;
     const toDy = chaseY - fel.y;
+    const distToTarget = Math.max(1, Math.hypot(toDx, toDy));
     const desiredAngle = Math.atan2(toDy, toDx);
 
-    // Maintain a true momentum velocity vector that drifts widely at high speed
-    const curVelMag = Math.hypot(fel.vx, fel.vy);
-    let velAngle = curVelMag > 1 ? Math.atan2(fel.vy, fel.vx) : fel.angle;
+    let angleDiff = desiredAngle - fel.angle;
+    while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+    while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
 
-    let velDiff = desiredAngle - velAngle;
-    while (velDiff > Math.PI) velDiff -= Math.PI * 2;
-    while (velDiff < -Math.PI) velDiff += Math.PI * 2;
-
-    const alignment = Math.cos(velDiff);
-
-    const distToTarget = Math.max(1, Math.hypot(toDx, toDy));
-    // Speed gain: gentle build while drifting, rapid straight-line rocket charge when lined up!
-    if (alignment > 0.78) {
-      const straightFactor = (alignment - 0.78) / 0.22;
-      fel.speed = Math.min(
-        fel.maxSpeed,
-        fel.speed + (FELHOUND_DRIFT_ACCEL + straightFactor * FELHOUND_STRAIGHT_ACCEL) * dt
-      );
-    } else if (alignment < 0.22 && distToTarget < 175) {
-      // Prevent tight endless orbiting around a player in open space
-      fel.speed = Math.max(fel.baseSpeed, fel.speed - 170 * dt);
+    // Delayed turn rate — turning NEVER reduces movement speed!
+    const speedRatio = Math.max(
+      0,
+      Math.min(1, (fel.speed - fel.baseSpeed) / Math.max(1, fel.maxSpeed - fel.baseSpeed))
+    );
+    const closeTurnBonus = distToTarget < 150 ? ((150 - distToTarget) / 150) * 1.15 : 0;
+    const turnRate = FELHOUND_TURN_RATE + speedRatio * 0.75 + closeTurnBonus;
+    const maxTurn = turnRate * dt;
+    if (Math.abs(angleDiff) <= maxTurn) {
+      fel.angle = desiredAngle;
     } else {
-      fel.speed = Math.min(fel.maxSpeed, fel.speed + FELHOUND_DRIFT_ACCEL * dt);
+      fel.angle += Math.sign(angleDiff) * maxTurn;
     }
 
-    // Turn rate stays strong enough at high speeds to pull inward toward the player (never trapped orbiting)
-    const baseDriftTurn = FELHOUND_LATERAL_ACCEL / Math.max(150, fel.speed);
-    const highSpeedFactor = Math.max(0, Math.min(1, (fel.speed - 260) / (fel.maxSpeed - 260)));
-    const closeTurnBonus = distToTarget < 185 ? ((185 - distToTarget) / 185) * 1.9 : 0;
-    const minActiveTurn =
-      FELHOUND_MIN_TURN_RATE + highSpeedFactor * FELHOUND_HIGH_SPEED_TURN_BONUS + closeTurnBonus;
-    const nearRimBonus = Math.hypot(fel.x, fel.y) > FELHOUND_ARENA_RADIUS - fel.radius - 28 ? 0.85 : 0;
-    const maxVelTurn = (Math.max(baseDriftTurn, minActiveTurn) + nearRimBonus) * dt;
-    if (Math.abs(velDiff) <= maxVelTurn) {
-      velAngle = desiredAngle;
-    } else {
-      velAngle += Math.sign(velDiff) * maxVelTurn;
-    }
-
-    // Visual body snout leans slightly ahead of velocity into the drift
-    let bodyDiff = desiredAngle - fel.angle;
-    while (bodyDiff > Math.PI) bodyDiff -= Math.PI * 2;
-    while (bodyDiff < -Math.PI) bodyDiff += Math.PI * 2;
-    const bodyTurn = 4.2 * dt;
-    fel.angle = Math.abs(bodyDiff) <= bodyTurn ? desiredAngle : fel.angle + Math.sign(bodyDiff) * bodyTurn;
-    let slip = fel.angle - velAngle;
-    while (slip > Math.PI) slip -= Math.PI * 2;
-    while (slip < -Math.PI) slip += Math.PI * 2;
-    if (Math.abs(slip) > 0.45) {
-      fel.angle = velAngle + Math.sign(slip) * 0.45;
-    }
-
-    fel.vx = Math.cos(velAngle) * fel.speed;
-    fel.vy = Math.sin(velAngle) * fel.speed;
+    fel.vx = Math.cos(fel.angle) * fel.speed;
+    fel.vy = Math.sin(fel.angle) * fel.speed;
     fel.x += fel.vx * dt;
     fel.y += fel.vy * dt;
     fel.stridePhase += dt * (fel.speed / 26);
 
-    // Wall collision: ONLY head-on hits reset speed to base; glancing rim kites preserve speed buildup!
-    const maxFelR = FELHOUND_ARENA_RADIUS - fel.radius - 2;
+    // Arena rim redirect: keep full movement speed while bending heading along/inward from wall
+    const maxFelR = this.arenaMaxRadius - fel.radius - 2;
     const felDist = Math.hypot(fel.x, fel.y);
     if (felDist >= maxFelR) {
       const nx = fel.x / Math.max(1, felDist);
@@ -3327,59 +3285,41 @@ export class WarlockEngine {
       const outwardDot = fel.vx * nx + fel.vy * ny;
       if (outwardDot > 0) {
         const impactCos = outwardDot / Math.max(1, fel.speed);
-        const isHeadOn = impactCos >= 0.58; // Within ~54° of perpendicular to the wall
-
-        if (isHeadOn) {
-          const prevSpeed = fel.speed;
-          const bouncedVx = fel.vx - 1.65 * outwardDot * nx;
-          const bouncedVy = fel.vy - 1.65 * outwardDot * ny;
-          const bAngle = Math.atan2(bouncedVy, bouncedVx);
-
-          fel.speed = fel.baseSpeed;
-          fel.vx = Math.cos(bAngle) * fel.speed;
-          fel.vy = Math.sin(bAngle) * fel.speed;
-          fel.angle = bAngle;
-
-          if (prevSpeed > fel.baseSpeed + 28) {
-            this.emitSound('bump');
-            this.triggerShake(7.5);
-            this.spawnBurst(fel.x + nx * fel.radius * 0.7, fel.y + ny * fel.radius * 0.7, 20, '#e879f9', 260, 4.2);
-            this.shockwaves.push({
-              x: fel.x + nx * fel.radius * 0.5,
-              y: fel.y + ny * fel.radius * 0.5,
-              radius: 10,
-              maxRadius: 78,
-              color: '#c084fc',
-              lineWidth: 3.5,
-              alpha: 0.95,
-            });
-            this.spawnFloatingText(fel.x, fel.y - 34, 'WALL CRASH!', '#e879f9', 1.1);
-          }
-        } else {
-          // Glancing touch along the circular wall: slide smoothly along tangent without losing speed!
-          const slideVx = fel.vx - outwardDot * nx;
-          const slideVy = fel.vy - outwardDot * ny;
-          const slideMag = Math.hypot(slideVx, slideVy);
-          if (slideMag > 1) {
-            fel.vx = (slideVx / slideMag) * fel.speed;
-            fel.vy = (slideVy / slideMag) * fel.speed;
-          }
+        const rx = fel.vx - (impactCos >= 0.58 ? 1.55 : 1.0) * outwardDot * nx;
+        const ry = fel.vy - (impactCos >= 0.58 ? 1.55 : 1.0) * outwardDot * ny;
+        const rMag = Math.hypot(rx, ry);
+        if (rMag > 1) {
+          fel.angle = Math.atan2(ry, rx);
+          fel.vx = Math.cos(fel.angle) * fel.speed;
+          fel.vy = Math.sin(fel.angle) * fel.speed;
+        }
+        if (impactCos >= 0.58 && fel.speed > fel.baseSpeed + 45) {
+          this.emitSound('bump');
+          this.triggerShake(5.5);
+          this.spawnBurst(
+            fel.x + nx * fel.radius * 0.65,
+            fel.y + ny * fel.radius * 0.65,
+            12,
+            '#e879f9',
+            220,
+            3.6
+          );
         }
       }
     }
 
-    // Visual trails: crimson charge embers when shooting straight, purple sparks when drifting hard
-    const isCharging = alignment > 0.78 && fel.speed > fel.baseSpeed + 50;
-    const isDrifting = alignment < 0.72 && fel.speed > fel.baseSpeed + 30;
-    if ((isCharging || isDrifting || fel.speed > 260) && this.tick % 2 === 0) {
+    // Visual trails: crimson fury when locked onto one player at high focus speed, purple sparks when decaying/turning
+    const isFrenzied = fel.decayTimer <= 0 && fel.speed > fel.baseSpeed + 65;
+    const isDecaying = fel.decayTimer > 0 && fel.speed > fel.baseSpeed + 20;
+    if ((isFrenzied || isDecaying || fel.speed > 235) && this.tick % 2 === 0) {
       this.particles.push({
-        x: fel.x - Math.cos(velAngle) * 18 + (Math.random() - 0.5) * 16,
-        y: fel.y - Math.sin(velAngle) * 18 + (Math.random() - 0.5) * 16,
-        vx: -fel.vx * 0.22 + (Math.random() - 0.5) * (isDrifting ? 90 : 30),
-        vy: -fel.vy * 0.22 + (Math.random() - 0.5) * (isDrifting ? 90 : 30),
-        radius: 2.5 + Math.random() * (isCharging ? 3.2 : 2.4),
-        color: isCharging ? '#f43f5e' : isDrifting ? '#e879f9' : '#c084fc',
-        alpha: 0.88,
+        x: fel.x - Math.cos(fel.angle) * 18 + (Math.random() - 0.5) * 16,
+        y: fel.y - Math.sin(fel.angle) * 18 + (Math.random() - 0.5) * 16,
+        vx: -fel.vx * 0.2 + (Math.random() - 0.5) * 45,
+        vy: -fel.vy * 0.2 + (Math.random() - 0.5) * 45,
+        radius: 2.4 + Math.random() * (isFrenzied ? 3.2 : 2.2),
+        color: isFrenzied ? '#f43f5e' : isDecaying ? '#a78bfa' : '#c084fc',
+        alpha: 0.86,
         life: 0.28,
         maxLife: 0.28,
       });
@@ -3569,11 +3509,9 @@ export class WarlockEngine {
       nextHolder.invulnTimer = 0.9;
       nextHolder.fireballCd = BALL_PASS_COOLDOWN;
       fel.targetPlayerId = nextHolder.id;
-      // Reset charge back to the current rising baseSpeed for the next chase
-      fel.speed = fel.baseSpeed;
-      const towardNext = Math.atan2(nextHolder.y - fel.y, nextHolder.x - fel.x);
-      fel.vx = Math.cos(towardNext) * fel.speed;
-      fel.vy = Math.sin(towardNext) * fel.speed;
+      // Smoothly decay speed after target switch while turning naturally toward the next holder
+      fel.focusTime = 0;
+      fel.decayTimer = FELHOUND_PASS_DECAY_DURATION;
       this.pushKillFeed(`${nextHolder.name} has the Ball!`, '#fde047');
     }
   }
@@ -3615,39 +3553,63 @@ export class WarlockEngine {
       };
     }
 
-    // End-of-game check: Did one or more players reach the score goal (targetKills)?
-    const qualifiers = this.players
-      .filter((p) => p.kills >= this.targetKills)
-      .sort((a, b) => b.kills - a.kills);
-
-    if (qualifiers.length > 0) {
-      const topKills = qualifiers[0].kills;
-      const tiedLeaders = qualifiers.filter((p) => p.kills === topKills);
-
-      if (tiedLeaders.length >= 2) {
-        // Draw: 2+ warlocks tied at the top score! Final Sudden Death round with only tied players.
-        const names = tiedLeaders.map((p) => p.name).join(' vs ');
+    if (this.gameMode === 'lms') {
+      if (winner) {
+        winner.wins += 1;
         this.pushKillFeed(
-          `DRAW at ${topKills} kills (${names})! Sudden Death tiebreaker!`,
-          '#f87171'
+          `${winner.name} wins Round ${this.roundNumber}! (${winner.wins}/${this.targetKills})`,
+          winner.color
         );
-        this.startSuddenDeathTiebreaker(tiedLeaders.map((p) => p.id));
+        if (winner.wins >= this.targetKills) {
+          this.matchWinnerId = winner.id;
+          this.phase = 'MATCH_OVER';
+          this.roundSummary = {
+            roundNumber: this.roundNumber,
+            winnerId: winner.id,
+            winnerName: winner.name,
+            wasDraw: false,
+            wasFelhoundTiebreaker: false,
+            goldAwarded,
+            reason: `${winner.name} won ${winner.wins} Last Man Standing rounds!`,
+          };
+          return;
+        }
+      }
+    } else {
+      // End-of-game check: Did one or more players reach the score goal (targetKills)?
+      const qualifiers = this.players
+        .filter((p) => p.kills >= this.targetKills)
+        .sort((a, b) => b.kills - a.kills);
+
+      if (qualifiers.length > 0) {
+        const topKills = qualifiers[0].kills;
+        const tiedLeaders = qualifiers.filter((p) => p.kills === topKills);
+
+        if (tiedLeaders.length >= 2) {
+          // Draw: 2+ warlocks tied at the top score! Final Sudden Death round with only tied players.
+          const names = tiedLeaders.map((p) => p.name).join(' vs ');
+          this.pushKillFeed(
+            `DRAW at ${topKills} kills (${names})! Sudden Death tiebreaker!`,
+            '#f87171'
+          );
+          this.startSuddenDeathTiebreaker(tiedLeaders.map((p) => p.id));
+          return;
+        }
+
+        const champion = tiedLeaders[0];
+        this.matchWinnerId = champion.id;
+        this.phase = 'MATCH_OVER';
+        this.roundSummary = {
+          roundNumber: this.roundNumber,
+          winnerId: champion.id,
+          winnerName: champion.name,
+          wasDraw: false,
+          wasFelhoundTiebreaker: false,
+          goldAwarded,
+          reason: `${champion.name} reached ${champion.kills} kills and claimed the Caldera!`,
+        };
         return;
       }
-
-      const champion = tiedLeaders[0];
-      this.matchWinnerId = champion.id;
-      this.phase = 'MATCH_OVER';
-      this.roundSummary = {
-        roundNumber: this.roundNumber,
-        winnerId: champion.id,
-        winnerName: champion.name,
-        wasDraw: false,
-        wasFelhoundTiebreaker: false,
-        goldAwarded,
-        reason: `${champion.name} reached ${champion.kills} kills and claimed the Caldera!`,
-      };
-      return;
     }
 
     // Otherwise proceed to between-round Arcane Forge Shop
@@ -3942,6 +3904,7 @@ export class WarlockEngine {
     return {
       tick: this.tick,
       gameMode: this.gameMode,
+      maxPlayers: this.maxPlayers,
       phase: this.phase,
       roundNumber: this.roundNumber,
       targetKills: this.targetKills,
@@ -3979,6 +3942,7 @@ export class WarlockEngine {
         livesRemaining: p.livesRemaining,
         maxLives: p.maxLives,
         kills: p.kills,
+        wins: p.wins,
         roundKills: p.roundKills,
         gold: p.gold,
         upgrades: { ...p.upgrades },
@@ -4069,6 +4033,8 @@ export class WarlockEngine {
             angle: Math.round(this.felhound.angle * 1000) / 1000,
             speed: Math.round(this.felhound.speed),
             baseSpeed: Math.round(this.felhound.baseSpeed),
+            focusTime: Math.round(this.felhound.focusTime * 100) / 100,
+            decayTimer: Math.round(this.felhound.decayTimer * 100) / 100,
             angerLevel: Math.round(this.felhound.angerLevel * 100) / 100,
             confusedTimer: Math.round(this.felhound.confusedTimer * 100) / 100,
             rootedSlowTimer: Math.round(this.felhound.rootedSlowTimer * 100) / 100,
@@ -4095,6 +4061,7 @@ export class WarlockEngine {
   public applySnapshot(snap: NetworkSnapshot): SoundCue[] {
     this.tick = snap.tick;
     this.gameMode = snap.gameMode ?? 'warlock';
+    this.maxPlayers = snap.maxPlayers ?? 4;
     this.phase = snap.phase;
     this.roundNumber = snap.roundNumber;
     this.targetKills = snap.targetKills;
@@ -4125,6 +4092,7 @@ export class WarlockEngine {
       }
       return {
         ...sp,
+        wins: sp.wins ?? 0,
         radius: PLAYER_RADIUS,
         dashDirX: Math.cos(sp.aimAngle),
         dashDirY: Math.sin(sp.aimAngle),

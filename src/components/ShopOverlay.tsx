@@ -1,10 +1,11 @@
 import React from 'react';
 import { Check, Coins, ArrowRight } from 'lucide-react';
 import { canPlayerAffordAnyUpgrade, getUpgradePrice, UPGRADE_DEFS } from '../game/constants';
-import { PlayerState, RoundSummary, UpgradeKey } from '../game/types';
+import { GameMode, PlayerState, RoundSummary, UpgradeKey } from '../game/types';
 import { PlayerUpgradesStrip, UpgradeIconBadge } from './UpgradeIcons';
 
 interface ShopOverlayProps {
+  gameMode: GameMode;
   roundSummary: RoundSummary | null;
   shopTimer: number;
   players: PlayerState[];
@@ -15,6 +16,7 @@ interface ShopOverlayProps {
 }
 
 export const ShopOverlay: React.FC<ShopOverlayProps> = ({
+  gameMode,
   roundSummary,
   shopTimer,
   players,
@@ -144,9 +146,15 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
 
         {/* Standings Strip + Ready Action */}
         <div className="mt-5 pt-4 border-t border-[#2c2120] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
             {[...players]
-              .sort((a, b) => b.kills - a.kills)
+              .sort((a, b) =>
+                gameMode === 'lms'
+                  ? b.wins !== a.wins
+                    ? b.wins - a.wins
+                    : b.kills - a.kills
+                  : b.kills - a.kills
+              )
               .map((p) => (
                 <div
                   key={p.id}
@@ -155,9 +163,18 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
                   <div className="flex items-center gap-1.5 font-mono-num">
                     <span className="w-2.5 h-2.5 rounded-[2px] shrink-0" style={{ backgroundColor: p.color }} />
                     <span className="text-[#e6dbd0] font-medium">{p.name}</span>
-                    <span className="text-amber-300 font-bold ml-1">
-                      {p.kills}/{targetKills}
-                    </span>
+                    {gameMode === 'lms' ? (
+                      <>
+                        <span className="text-amber-300 font-bold ml-1">
+                          {p.wins}/{targetKills}W
+                        </span>
+                        <span className="text-[#9e9186] text-[10px]">({p.kills}k)</span>
+                      </>
+                    ) : (
+                      <span className="text-amber-300 font-bold ml-1">
+                        {p.kills}/{targetKills}
+                      </span>
+                    )}
                   </div>
                   <PlayerUpgradesStrip upgrades={p.upgrades} compact />
                 </div>

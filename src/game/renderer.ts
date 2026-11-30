@@ -2,7 +2,6 @@ import { avatarSpriteCache } from './avatar';
 import {
   ARENA_INITIAL_RADIUS,
   BUSH_PROXIMITY_REVEAL,
-  FELHOUND_ARENA_RADIUS,
   ICE_BLOCK_DURATION,
   STEALTH_DURATION,
 } from './constants';
@@ -47,10 +46,14 @@ export class WarlockRenderer {
     }
   }
 
-  public getWorldScale(width: number, height: number, isFelhound = false): number {
+  public getWorldScale(
+    width: number,
+    height: number,
+    arenaMaxRadius = ARENA_INITIAL_RADIUS
+  ): number {
     const minDim = Math.min(width, height);
-    // Fit the 435-radius lava arena or the wider 510-radius Felhound kiting arena cleanly inside viewport
-    return Math.max(0.38, Math.min(1.18, minDim / (isFelhound ? 1140 : 1040)));
+    // Fit 4P (435), 6P (520), 8P (600), and Felhound (510–650) arenas cleanly inside viewport
+    return Math.max(0.32, Math.min(1.18, minDim / (Math.max(360, arenaMaxRadius) * 2.36)));
   }
 
   public screenToWorld(
@@ -58,9 +61,9 @@ export class WarlockRenderer {
     screenY: number,
     canvasWidth: number,
     canvasHeight: number,
-    isFelhound = false
+    arenaMaxRadius = ARENA_INITIAL_RADIUS
   ): { x: number; y: number } {
-    const scale = this.getWorldScale(canvasWidth, canvasHeight, isFelhound);
+    const scale = this.getWorldScale(canvasWidth, canvasHeight, arenaMaxRadius);
     return {
       x: (screenX - canvasWidth * 0.5) / scale,
       y: (screenY - canvasHeight * 0.5) / scale,
@@ -76,7 +79,7 @@ export class WarlockRenderer {
     timeSec: number
   ): void {
     const isFelhound = engine.phase === 'FELHOUND';
-    const scale = this.getWorldScale(width, height, isFelhound);
+    const scale = this.getWorldScale(width, height, engine.arenaMaxRadius);
 
     ctx.save();
     ctx.clearRect(0, 0, width, height);
@@ -358,11 +361,12 @@ export class WarlockRenderer {
     isFelhound: boolean
   ): void {
     const r = engine.arenaRadius;
+    const maxR = engine.arenaMaxRadius;
 
-    if (!isFelhound && r < ARENA_INITIAL_RADIUS - 4) {
+    if (!isFelhound && r < maxR - 4) {
       ctx.save();
       ctx.beginPath();
-      ctx.arc(0, 0, ARENA_INITIAL_RADIUS, 0, Math.PI * 2);
+      ctx.arc(0, 0, maxR, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(251, 146, 60, 0.16)';
       ctx.setLineDash([8, 12]);
       ctx.lineWidth = 2;
@@ -394,7 +398,7 @@ export class WarlockRenderer {
     ctx.clip();
 
     if (this.floorImg && this.floorLoaded) {
-      const texSize = Math.max(ARENA_INITIAL_RADIUS, FELHOUND_ARENA_RADIUS) * 2.16;
+      const texSize = Math.max(maxR, ARENA_INITIAL_RADIUS) * 2.16;
       ctx.drawImage(this.floorImg, -texSize * 0.5, -texSize * 0.5, texSize, texSize);
       ctx.fillStyle = isFelhound ? 'rgba(24, 15, 38, 0.44)' : 'rgba(18, 15, 22, 0.34)';
       ctx.fillRect(-r, -r, r * 2, r * 2);
@@ -408,7 +412,7 @@ export class WarlockRenderer {
 
     ctx.strokeStyle = isFelhound ? 'rgba(192, 132, 252, 0.22)' : 'rgba(245, 158, 11, 0.14)';
     ctx.lineWidth = 1.5;
-    for (const ringR of [105, 215, 325, 430]) {
+    for (const ringR of [105, 215, 325, 430, 535, 625]) {
       if (ringR < r - 8) {
         ctx.beginPath();
         ctx.arc(0, 0, ringR, 0, Math.PI * 2);
@@ -440,7 +444,7 @@ export class WarlockRenderer {
     if (isFelhound) {
       ctx.save();
       ctx.beginPath();
-      ctx.arc(0, 0, FELHOUND_ARENA_RADIUS + 8, 0, Math.PI * 2);
+      ctx.arc(0, 0, maxR + 8, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(192, 132, 252, 0.25)';
       ctx.lineWidth = 2;
       ctx.stroke();

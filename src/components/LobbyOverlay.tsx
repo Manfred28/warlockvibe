@@ -2,11 +2,20 @@ import React, { useState } from 'react';
 import { ArrowLeft, Bot, Check, Copy, Link2, Play, Plus, Trash2 } from 'lucide-react';
 import {
   ALL_TOGGLEABLE_MODIFIERS,
-  MAX_PLAYERS,
+  getDefaultScoreGoalForMode,
+  getScorePresetsForMode,
+  isWarlockCombatMode,
   MODIFIER_META,
+  PLAYER_COUNT_OPTIONS,
   PLAYER_PALETTES,
 } from '../game/constants';
-import { GameMode, LobbyMember, MatchOptions, ToggleableModifier } from '../game/types';
+import {
+  GameMode,
+  LobbyMember,
+  MatchOptions,
+  PlayerCountOption,
+  ToggleableModifier,
+} from '../game/types';
 import { AvatarPicker } from './AvatarPicker';
 
 interface LobbyOverlayProps {
@@ -15,6 +24,7 @@ interface LobbyOverlayProps {
   isHost: boolean;
   statusText: string;
   members: LobbyMember[];
+  maxPlayers: PlayerCountOption;
   localPlayerId: string;
   playerName: string;
   onChangePlayerName: (nextName: string) => void;
@@ -24,9 +34,11 @@ interface LobbyOverlayProps {
   avatarUrl: string | null;
   onChangeAvatar: (nextUrl: string | null) => void;
   onChangeGameMode: (mode: GameMode) => void;
+  onChangeMaxPlayers: (count: PlayerCountOption) => void;
   onChangeTargetKills: (kills: number) => void;
   onChangeMatchOptions: (opts: Partial<MatchOptions>) => void;
   onAddBot: () => void;
+  onFillAllBots: () => void;
   onRemoveBot: (id: string) => void;
   onStartMatch: () => void;
   onLeave: () => void;
@@ -38,6 +50,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   isHost,
   statusText,
   members,
+  maxPlayers,
   localPlayerId,
   playerName,
   onChangePlayerName,
@@ -47,9 +60,11 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   avatarUrl,
   onChangeAvatar,
   onChangeGameMode,
+  onChangeMaxPlayers,
   onChangeTargetKills,
   onChangeMatchOptions,
   onAddBot,
+  onFillAllBots,
   onRemoveBot,
   onStartMatch,
   onLeave,
@@ -57,7 +72,15 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   const [copied, setCopied] = useState(false);
   const canStart = isHost && members.length >= 2;
   const isFelhound = gameMode === 'felhound';
-  const presets = isFelhound ? [2, 3, 5, 7] : [5, 10, 15, 20];
+  const isLms = gameMode === 'lms';
+  const isCombatMode = isWarlockCombatMode(gameMode);
+  const presets = getScorePresetsForMode(gameMode);
+  const humanCount = members.filter((m) => !m.isBot).length;
+  const modeLabel = isFelhound
+    ? 'Hungry Hungry Felhound'
+    : isLms
+      ? 'Last Man Standing'
+      : 'Warlock Arena';
 
   const localMember = members.find((m) => m.id === localPlayerId);
   const localColor = localMember?.color ?? PLAYER_PALETTES[0].color;
@@ -112,9 +135,8 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               Lobby: {lobbyName}
             </h1>
             <p className="mt-1 text-xs text-[#a89b90]">
-              {statusText} · {isFelhound ? 'Hungry Hungry Felhound' : 'Warlock Arena'} ·{' '}
-              {members.length}/{MAX_PLAYERS} Players · First to {targetKills}{' '}
-              {isFelhound ? 'wins' : 'kills'}
+              {statusText} · {modeLabel} · {members.length}/{maxPlayers} Players · First to{' '}
+              {targetKills} {gameMode === 'warlock' ? 'kills' : 'wins'}
             </p>
           </div>
           <button
@@ -152,43 +174,88 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
           </button>
         </div>
 
-        {/* Game Mode Selector */}
+        {/* Game Mode & Arena Size Selector */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-[#2c2120]">
-          <span className="text-xs text-[#a89b90]">Game Mode</span>
-          {isHost ? (
-            <div className="flex items-center gap-1 p-1 bg-[#100d13] border border-[#2d2321] rounded-md">
-              <button
-                type="button"
-                onClick={() => onChangeGameMode('warlock')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  !isFelhound
-                    ? 'bg-orange-600/30 text-amber-200'
-                    : 'text-[#9c8f85] hover:text-[#f5efe6]'
-                }`}
-              >
-                Warlock Arena
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeGameMode('felhound')}
-                className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  isFelhound
-                    ? 'bg-purple-600/30 text-purple-200'
-                    : 'text-[#9c8f85] hover:text-[#f5efe6]'
-                }`}
-              >
-                Hungry Hungry Felhound
-              </button>
-            </div>
-          ) : (
-            <span className="text-sm font-semibold text-amber-200">
-              {isFelhound ? 'Hungry Hungry Felhound' : 'Warlock Arena'}
-            </span>
-          )}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs text-[#a89b90]">Mode</span>
+            {isHost ? (
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#100d13] border border-[#2d2321] rounded-md">
+                <button
+                  type="button"
+                  onClick={() => onChangeGameMode('warlock')}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    gameMode === 'warlock'
+                      ? 'bg-orange-600/30 text-amber-200'
+                      : 'text-[#9c8f85] hover:text-[#f5efe6]'
+                  }`}
+                >
+                  Warlock Arena
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeGameMode('lms')}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    isLms
+                      ? 'bg-amber-600/30 text-amber-200'
+                      : 'text-[#9c8f85] hover:text-[#f5efe6]'
+                  }`}
+                >
+                  Last Man Standing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeGameMode('felhound')}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    isFelhound
+                      ? 'bg-purple-600/30 text-purple-200'
+                      : 'text-[#9c8f85] hover:text-[#f5efe6]'
+                  }`}
+                >
+                  Felhound
+                </button>
+              </div>
+            ) : (
+              <span className="text-sm font-semibold text-amber-200">{modeLabel}</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-[#a89b90]">Size</span>
+            {isHost ? (
+              <div className="flex items-center gap-1 p-1 bg-[#100d13] border border-[#2d2321] rounded-md">
+                {PLAYER_COUNT_OPTIONS.map((count) => {
+                  const tooSmall = count < humanCount;
+                  return (
+                    <button
+                      key={count}
+                      type="button"
+                      disabled={tooSmall}
+                      onClick={() => onChangeMaxPlayers(count)}
+                      className={`px-2.5 py-1 text-xs font-mono-num font-semibold rounded transition-colors whitespace-nowrap ${
+                        maxPlayers === count
+                          ? isFelhound
+                            ? 'bg-purple-600/30 text-purple-200'
+                            : 'bg-orange-600/30 text-amber-200'
+                          : tooSmall
+                            ? 'text-[#524844] cursor-not-allowed'
+                            : 'text-[#9c8f85] hover:text-[#f5efe6] cursor-pointer'
+                      }`}
+                    >
+                      {count}P
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="text-xs font-mono-num font-bold text-amber-300">
+                {maxPlayers} Players
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Warlock Arena Rule Toggles (Modifiers, Chance, Per-Modifier Toggles & Skills) */}
-        {!isFelhound && (
+        {/* Warlock Arena / Last Man Standing Rule Toggles (Modifiers, Chance, Per-Modifier Toggles & Skills) */}
+        {isCombatMode && (
           <div className="mt-3.5 pb-3.5 border-b border-[#2c2120] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="text-xs text-[#a89b90]">Arena Rules</span>
@@ -333,14 +400,18 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
         </div>
 
         {/* Connected Roster (displays each player's custom avatar with their mandatory color outline) */}
-        <div className="mt-3.5 space-y-2">
-          {Array.from({ length: MAX_PLAYERS }).map((_, idx) => {
+        <div
+          className={`mt-3.5 ${
+            maxPlayers > 4 ? 'grid grid-cols-1 sm:grid-cols-2 gap-2' : 'space-y-2'
+          }`}
+        >
+          {Array.from({ length: maxPlayers }).map((_, idx) => {
             const member = members[idx];
             if (!member) {
               return (
                 <div
                   key={`empty-${idx}`}
-                  className="flex items-center justify-between px-4 py-2.5 bg-[#100d13] border border-dashed border-[#2c2224] rounded-md text-xs text-[#786d65]"
+                  className="flex items-center justify-between px-3.5 py-2 bg-[#100d13] border border-dashed border-[#2c2224] rounded-md text-xs text-[#786d65]"
                 >
                   <span>Slot {idx + 1} · Open for peer</span>
                   {isHost && (
@@ -406,7 +477,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
         <div className="mt-5 pt-4 border-t border-[#2c2120] flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <span className="text-xs text-[#a89b90]">
-              {isFelhound ? 'Rounds to Win' : 'Target Kills'}
+              {gameMode === 'warlock' ? 'Target Kills' : 'Wins to Win'}
             </span>
             {isHost ? (
               <div className="flex items-center gap-1.5">
@@ -433,30 +504,44 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                   value={targetKills}
                   onChange={(e) =>
                     onChangeTargetKills(
-                      Math.max(1, Math.min(50, Number(e.target.value) || (isFelhound ? 3 : 10)))
+                      Math.max(
+                        1,
+                        Math.min(50, Number(e.target.value) || getDefaultScoreGoalForMode(gameMode))
+                      )
                     )
                   }
-                  aria-label={isFelhound ? 'Custom rounds to win' : 'Custom target kills'}
+                  aria-label={gameMode === 'warlock' ? 'Custom target kills' : 'Custom rounds to win'}
                   className="w-14 px-2 py-1 text-xs font-mono-num bg-[#100d13] border border-[#342725] rounded text-[#f5efe6] text-center focus:outline-none focus:border-orange-500"
                 />
               </div>
             ) : (
               <span className="text-sm font-mono-num font-bold text-amber-300">
-                {targetKills} {isFelhound ? 'Wins' : 'Kills'}
+                {targetKills} {gameMode === 'warlock' ? 'Kills' : 'Wins'}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            {isHost && members.length < MAX_PLAYERS && (
-              <button
-                type="button"
-                onClick={onAddBot}
-                className="px-3.5 py-2 text-xs font-semibold text-[#e6dbd0] bg-[#221a20] hover:bg-[#2d2229] border border-[#3e2f2c] rounded-md flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <Bot className="w-3.5 h-3.5" />
-                <span>Fill Bot</span>
-              </button>
+          <div className="flex items-center gap-2.5">
+            {isHost && members.length < maxPlayers && (
+              <>
+                <button
+                  type="button"
+                  onClick={onAddBot}
+                  className="px-3 py-2 text-xs font-semibold text-[#e6dbd0] bg-[#221a20] hover:bg-[#2d2229] border border-[#3e2f2c] rounded-md flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  <span>+1 Bot</span>
+                </button>
+                {maxPlayers - members.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={onFillAllBots}
+                    className="px-3 py-2 text-xs font-semibold text-amber-200 bg-[#241a1d] hover:bg-[#312226] border border-orange-500/40 rounded-md cursor-pointer whitespace-nowrap"
+                  >
+                    Fill All
+                  </button>
+                )}
+              </>
             )}
 
             {isHost ? (

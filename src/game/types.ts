@@ -17,7 +17,8 @@ export interface UpgradeDefinition {
   levelLabels: [string, string, string, string];
 }
 
-export type GameMode = 'warlock' | 'felhound';
+export type GameMode = 'warlock' | 'lms' | 'felhound';
+export type PlayerCountOption = 4 | 6 | 8;
 
 export type BaseRoundModifier =
   | 'meteor_shower'
@@ -87,6 +88,7 @@ export interface PlayerState {
   livesRemaining: number;
   maxLives: number;
   kills: number;
+  wins: number;
   roundKills: number;
   gold: number;
   upgrades: UpgradeLevels;
@@ -222,6 +224,8 @@ export interface FelhoundEntity {
   confusedTimer: number;
   rootedSlowTimer: number;
   iceRamCd: number;
+  focusTime: number;
+  decayTimer: number;
 }
 
 export interface HotPotatoBall {
@@ -330,6 +334,7 @@ export type SoundCue =
 export interface NetworkSnapshot {
   tick: number;
   gameMode: GameMode;
+  maxPlayers: PlayerCountOption;
   phase: GamePhase;
   roundNumber: number;
   targetKills: number;
@@ -367,6 +372,7 @@ export interface NetworkSnapshot {
     livesRemaining: number;
     maxLives: number;
     kills: number;
+    wins: number;
     roundKills: number;
     gold: number;
     upgrades: UpgradeLevels;

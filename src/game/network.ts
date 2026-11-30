@@ -5,6 +5,7 @@ import {
   createDefaultEnabledModifiers,
   createDefaultMatchOptions,
   DEFAULT_MODIFIER_CHANCE,
+  getDefaultScoreGoalForMode,
   MAX_PLAYERS,
   PLAYER_PALETTES,
 } from './constants';
@@ -13,6 +14,7 @@ import {
   LobbyMember,
   MatchOptions,
   NetworkSnapshot,
+  PlayerCountOption,
   PlayerInput,
   SkillKey,
   UpgradeKey,
@@ -21,6 +23,7 @@ import {
 export interface LobbySyncPayload {
   members: LobbyMember[];
   gameMode: GameMode;
+  maxPlayers: PlayerCountOption;
   targetKills: number;
   matchOptions: MatchOptions;
   hostId: string;
@@ -98,6 +101,7 @@ export class P2PNetworkManager {
   public lobbyName = '';
   public members: LobbyMember[] = [];
   public gameMode: GameMode = 'warlock';
+  public maxPlayers: PlayerCountOption = 4;
   public targetKills = 10;
   public matchOptions: MatchOptions = createDefaultMatchOptions();
   public hostId = '';
@@ -139,6 +143,7 @@ export class P2PNetworkManager {
     lobbyName: string;
     password: string;
     gameMode: GameMode;
+    maxPlayers?: PlayerCountOption;
     targetKills: number;
     matchOptions?: MatchOptions;
     avatarUrl?: string | null;
@@ -148,6 +153,7 @@ export class P2PNetworkManager {
     this.isHost = options.mode === 'create';
     this.lobbyName = options.lobbyName.trim();
     this.gameMode = options.gameMode;
+    this.maxPlayers = options.maxPlayers ?? 4;
     this.targetKills = options.targetKills;
     this.matchOptions = normalizeMatchOptions(options.matchOptions);
     this.hostId = this.isHost ? this.localId : '';
@@ -344,7 +350,7 @@ export class P2PNetworkManager {
   }
 
   public addBot(): void {
-    if (!this.isHost || this.members.length >= MAX_PLAYERS) return;
+    if (!this.isHost || this.members.length >= this.maxPlayers) return;
     const existingBotCount = this.members.filter((m) => m.isBot).length;
     const botName = BOT_NAMES[existingBotCount % BOT_NAMES.length];
     this.members.push({
@@ -360,6 +366,27 @@ export class P2PNetworkManager {
     this.broadcastLobby(false);
   }
 
+  public fillAllBots(): void {
+    if (!this.isHost || this.members.length >= this.maxPlayers) return;
+    let added = 0;
+    while (this.members.length < this.maxPlayers) {
+      const existingBotCount = this.members.filter((m) => m.isBot).length;
+      const botName = BOT_NAMES[existingBotCount % BOT_NAMES.length];
+      this.members.push({
+        id: `bot-${Date.now().toString(36)}-${existingBotCount}-${added}`,
+        name: `${botName} (Bot)`,
+        isHost: false,
+        isBot: true,
+        color: PLAYER_PALETTES[this.members.length % PLAYER_PALETTES.length].color,
+        slotIndex: this.members.length,
+        connected: true,
+      });
+      added += 1;
+    }
+    this.reassignSlots();
+    this.broadcastLobby(false);
+  }
+
   public removeBot(botId: string): void {
     if (!this.isHost) return;
     this.members = this.members.filter((m) => m.id !== botId);
@@ -367,10 +394,26 @@ export class P2PNetworkManager {
     this.broadcastLobby(false);
   }
 
+  public setMaxPlayers(count: PlayerCountOption): void {
+    if (!this.isHost) return;
+    const humanCount = this.members.filter((m) => !m.isBot).length;
+    if (count < humanCount) return;
+    this.maxPlayers = count;
+    // Trim excess trailing bots if shrinking lobby capacity
+    while (this.members.length > this.maxPlayers) {
+      const lastBotIdx = [...this.members].reverse().findIndex((m) => m.isBot);
+      if (lastBotIdx === -1) break;
+      const actualIdx = this.members.length - 1 - lastBotIdx;
+      this.members.splice(actualIdx, 1);
+    }
+    this.reassignSlots();
+    this.broadcastLobby(false);
+  }
+
   public setGameMode(gameMode: GameMode): void {
     if (!this.isHost) return;
     this.gameMode = gameMode;
-    this.targetKills = gameMode === 'felhound' ? 3 : 10;
+    this.targetKills = getDefaultScoreGoalForMode(gameMode);
     this.broadcastLobby(false);
   }
 
@@ -481,6 +524,7 @@ export class P2PNetworkManager {
         avatarUrl: this.avatars.get(m.id),
       })),
       gameMode: this.gameMode,
+      maxPlayers: this.maxPlayers,
       targetKills: this.targetKills,
       matchOptions: {
         ...this.matchOptions,
@@ -496,6 +540,7 @@ export class P2PNetworkManager {
     return {
       members: this.members.map(({ avatarUrl: _omit, ...rest }) => rest),
       gameMode: this.gameMode,
+      maxPlayers: this.maxPlayers,
       targetKills: this.targetKills,
       matchOptions: {
         ...this.matchOptions,
@@ -571,7 +616,7 @@ export class P2PNetworkManager {
             }
             break;
           }
-          if (this.members.length < MAX_PLAYERS) {
+          if (this.members.length < this.maxPlayers) {
             this.members.push({
               id: pid,
               name: incomingName,
@@ -607,6 +652,7 @@ export class P2PNetworkManager {
           avatarUrl: this.avatars.get(m.id),
         }));
         this.gameMode = payload.gameMode ?? 'warlock';
+        this.maxPlayers = payload.maxPlayers ?? 4;
         this.targetKills = payload.targetKills;
         this.matchOptions = normalizeMatchOptions(payload.matchOptions);
         this.hostId = payload.hostId;
@@ -623,6 +669,7 @@ export class P2PNetworkManager {
           avatarUrl: this.avatars.get(m.id),
         }));
         this.gameMode = payload.gameMode ?? 'warlock';
+        this.maxPlayers = payload.maxPlayers ?? 4;
         this.targetKills = payload.targetKills;
         this.matchOptions = normalizeMatchOptions(payload.matchOptions);
         this.hostId = payload.hostId;

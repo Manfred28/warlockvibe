@@ -66,6 +66,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   const local = hud.players.find((p) => p.id === hud.localPlayerId);
   const isFelhound = hud.phase === 'FELHOUND';
   const isStandaloneFelhound = hud.gameMode === 'felhound';
+  const isLms = hud.gameMode === 'lms';
+  const isLargeRoster = hud.players.length > 4;
   const hasFelhoundMod = !isFelhound && hud.activeModifiers.includes('felhound_arena');
   const passMode = isFelhound || hasFelhoundMod;
   const localHoldsBall = passMode && hud.ballHolderId === hud.localPlayerId;
@@ -79,6 +81,10 @@ export const GameHud: React.FC<GameHudProps> = ({
     if (isFelhound) {
       if (a.alive !== b.alive) return a.alive ? -1 : 1;
     }
+    if (isLms) {
+      if (b.wins !== a.wins) return b.wins - a.wins;
+      return b.kills - a.kills;
+    }
     return b.kills - a.kills;
   });
 
@@ -87,7 +93,11 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* Top Row: Compact Scoreboard (left), Arena/Felhound Status (center), Controls (right) */}
       <div className="flex items-start justify-between gap-4">
         {/* Top-left Scoreboard */}
-        <div className="bg-[#110d14]/88 border border-[#352724] rounded-md px-3.5 py-2.5 min-w-[248px] max-w-[285px]">
+        <div
+          className={`bg-[#110d14]/88 border border-[#352724] rounded-md min-w-[248px] max-w-[292px] ${
+            isLargeRoster ? 'px-3 py-2' : 'px-3.5 py-2.5'
+          }`}
+        >
           <div className="flex items-center justify-between text-[11px] text-[#9e9186] pb-1.5 mb-1.5 border-b border-[#291f1e]">
             <span>
               {isStandaloneFelhound
@@ -96,10 +106,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                   ? 'Hungry Hungry Felhound'
                   : hud.isTiebreakerRound
                     ? 'Sudden Death Tiebreaker'
-                    : `Round ${hud.roundNumber}`}
+                    : isLms
+                      ? `LMS · Round ${hud.roundNumber}`
+                      : `Round ${hud.roundNumber}`}
             </span>
             <span className="font-mono-num">
-              {isStandaloneFelhound
+              {isStandaloneFelhound || isLms
                 ? `Goal ${hud.targetKills} Wins`
                 : isFelhound
                   ? 'Survivors'
@@ -108,7 +120,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     : `Goal ${hud.targetKills}`}
             </span>
           </div>
-          <div className="space-y-1.5">
+          <div className={isLargeRoster ? 'space-y-1' : 'space-y-1.5'}>
             {sortedPlayers.map((p) => {
               const isMe = p.id === hud.localPlayerId;
               const holdsBall = passMode && hud.ballHolderId === p.id;
@@ -117,12 +129,14 @@ export const GameHud: React.FC<GameHudProps> = ({
               return (
                 <div
                   key={p.id}
-                  className={`flex flex-col gap-1 ${!p.alive ? 'opacity-45' : ''}`}
+                  className={`flex flex-col ${isLargeRoster ? 'gap-0.5' : 'gap-1'} ${
+                    !p.alive ? 'opacity-45' : ''
+                  }`}
                 >
                   <div
-                    className={`flex items-center justify-between gap-3 text-xs ${
-                      !p.alive ? 'line-through' : ''
-                    }`}
+                    className={`flex items-center justify-between gap-2.5 ${
+                      isLargeRoster ? 'text-[11px]' : 'text-xs'
+                    } ${!p.alive ? 'line-through' : ''}`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
@@ -137,7 +151,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         {p.name}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5 font-mono-num shrink-0">
+                    <div className="flex items-center gap-2 font-mono-num shrink-0">
                       {isFelhound ? (
                         <>
                           <span className={holdsBall ? 'text-amber-300 font-bold' : 'text-[#9e9186]'}>
@@ -146,6 +160,17 @@ export const GameHud: React.FC<GameHudProps> = ({
                           {isStandaloneFelhound && (
                             <span className="font-bold text-[#f5efe6] w-5 text-right">{p.kills}</span>
                           )}
+                        </>
+                      ) : isLms ? (
+                        <>
+                          {holdsBall && p.alive && (
+                            <span className="text-amber-300 font-bold text-[10px]">BALL</span>
+                          )}
+                          <span className="text-amber-300">{p.gold}g</span>
+                          <span className="text-[#9e9186] text-[10px]">{p.kills}k</span>
+                          <span className="font-bold text-[#f5efe6] w-7 text-right">
+                            {p.wins}W
+                          </span>
                         </>
                       ) : (
                         <>
@@ -300,7 +325,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
               ) : (
                 <span className="text-[#d6cabe]">
-                  Evade the ball carrier · Reflect incoming passes with RMB / E
+                  Evade the ball carrier · Dodge incoming passes with Space Dash
                 </span>
               )}
             </div>
@@ -376,16 +401,18 @@ export const GameHud: React.FC<GameHudProps> = ({
               accent="#fbbf24"
               icon={<Wind className="w-4 h-4" />}
             />
-            <AbilityTile
-              label="Reflect"
-              hotkey="RMB / E"
-              cd={local.shieldCd}
-              maxCd={local.shieldMaxCd}
-              disabled={!isFelhound && local.iceBlockTimer > 0}
-              active={local.shieldTimer > 0}
-              accent="#38bdf8"
-              icon={<Shield className="w-4 h-4" />}
-            />
+            {!isFelhound && (
+              <AbilityTile
+                label="Reflect"
+                hotkey="RMB / E"
+                cd={local.shieldCd}
+                maxCd={local.shieldMaxCd}
+                disabled={local.iceBlockTimer > 0}
+                active={local.shieldTimer > 0}
+                accent="#38bdf8"
+                icon={<Shield className="w-4 h-4" />}
+              />
+            )}
             {!isFelhound && hud.skillsEnabled && local.skill && (() => {
               const sDef = getSkillDef(local.skill);
               if (!sDef) return null;

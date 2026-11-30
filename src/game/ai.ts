@@ -443,7 +443,7 @@ export class BotController {
           const along = dx * nx + dy * ny;
           const perp = Math.abs(dx * -ny + dy * nx);
           if (along > 0 && along < 230 && perp < bot.radius + ball.radius + 18) {
-            if (bot.shieldCd <= 0 && along / bSpd < 0.24 && Math.random() < 0.48) {
+            if (isWarlockArena && bot.shieldCd <= 0 && along / bSpd < 0.24 && Math.random() < 0.48) {
               shield = true;
               if (nearestRival) {
                 aimX = nearestRival.x;

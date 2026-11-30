@@ -7,7 +7,6 @@ import { SkillSelectOverlay } from './components/SkillSelectOverlay';
 import { TitleScreen } from './components/TitleScreen';
 import { loadSavedAvatar, saveCustomAvatar } from './game/avatar';
 import {
-  ARENA_INITIAL_RADIUS,
   BOT_NAMES,
   createDefaultMatchOptions,
   FIXED_DT,
@@ -30,6 +29,7 @@ import {
   GamePhase,
   LobbyMember,
   MatchOptions,
+  PlayerCountOption,
   PlayerInput,
   SkillKey,
   UpgradeKey,
@@ -48,6 +48,7 @@ export default function App() {
   const [lobbyStatus, setLobbyStatus] = useState('');
   const [lobbyMembers, setLobbyMembers] = useState<LobbyMember[]>([]);
   const [gameMode, setGameMode] = useState<GameMode>('warlock');
+  const [maxPlayers, setMaxPlayers] = useState<PlayerCountOption>(4);
   const [targetKills, setTargetKills] = useState(10);
   const [matchOptions, setMatchOptions] = useState<MatchOptions>(() => createDefaultMatchOptions());
   const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
@@ -70,6 +71,7 @@ export default function App() {
   const lastSoloMembersRef = useRef<LobbyMember[]>([]);
   const lastTargetKillsRef = useRef<number>(10);
   const lastGameModeRef = useRef<GameMode>('warlock');
+  const lastMaxPlayersRef = useRef<PlayerCountOption>(4);
   const lastMatchOptionsRef = useRef<MatchOptions>(createDefaultMatchOptions());
 
   // Input refs
@@ -106,7 +108,10 @@ export default function App() {
 
   const refreshHudFromEngine = useCallback(() => {
     const engine = engineRef.current;
-    const pct = Math.max(0, Math.min(100, Math.round((engine.arenaRadius / ARENA_INITIAL_RADIUS) * 100)));
+    const pct = Math.max(
+      0,
+      Math.min(100, Math.round((engine.arenaRadius / Math.max(1, engine.arenaMaxRadius)) * 100))
+    );
     const holderId = engine.ball?.holderId ?? null;
     const holder = holderId ? engine.players.find((p) => p.id === holderId) : null;
     setHud({
@@ -143,29 +148,33 @@ export default function App() {
       onLobbyUpdate: (payload: LobbySyncPayload) => {
         setLobbyMembers(payload.members);
         setGameMode(payload.gameMode ?? 'warlock');
+        setMaxPlayers(payload.maxPlayers ?? 4);
         setTargetKills(payload.targetKills);
         setMatchOptions(payload.matchOptions ?? createDefaultMatchOptions());
       },
       onMatchStart: (payload: LobbySyncPayload) => {
         const engine = engineRef.current;
         const mode = payload.gameMode ?? 'warlock';
+        const cap: PlayerCountOption = payload.maxPlayers ?? 4;
         const options: MatchOptions = payload.matchOptions ?? createDefaultMatchOptions();
         isSoloRef.current = false;
         setIsSoloMode(false);
         setPaused(false);
         setGameMode(mode);
+        setMaxPlayers(cap);
         setMatchOptions(options);
         lastSoloMembersRef.current = payload.members;
         lastTargetKillsRef.current = payload.targetKills;
         lastGameModeRef.current = mode;
+        lastMaxPlayersRef.current = cap;
         lastMatchOptionsRef.current = options;
 
         if (net.isHost) {
           engine.isRemoteClient = false;
-          engine.initMatch(payload.members, payload.targetKills, 2, mode, options);
+          engine.initMatch(payload.members, payload.targetKills, 2, mode, options, cap);
         } else {
           engine.isRemoteClient = true;
-          engine.initMatch(payload.members, payload.targetKills, 0, mode, options);
+          engine.initMatch(payload.members, payload.targetKills, 0, mode, options, cap);
         }
         // Apply any cached custom peer avatars (transferred over the chunked avatar channel)
         for (const m of payload.members) {
@@ -251,9 +260,15 @@ export default function App() {
     };
   }, [refreshHudFromEngine, syncPhase]);
 
-  // Quick Solo vs 3 Bots (supports both Warlock Arena & standalone Hungry Hungry Felhound!)
+  // Quick Solo vs Bots (supports 4P, 6P, and 8P in Warlock Arena, Last Man Standing, and Felhound!)
   const handleQuickBotMatch = useCallback(
-    (playerName: string, mode: GameMode, scoreGoal: number, options: MatchOptions) => {
+    (
+      nextPlayerName: string,
+      mode: GameMode,
+      scoreGoal: number,
+      options: MatchOptions,
+      capacity: PlayerCountOption
+    ) => {
       sound.unlock();
       netRef.current?.disconnect();
       isSoloRef.current = true;
@@ -262,14 +277,16 @@ export default function App() {
       setIsHost(true);
       setPaused(false);
       setGameMode(mode);
+      setMaxPlayers(capacity);
       setTargetKills(scoreGoal);
       setMatchOptions(options);
       localPlayerIdRef.current = 'solo-human';
 
+      const botCount = Math.max(1, capacity - 1);
       const members: LobbyMember[] = [
         {
           id: 'solo-human',
-          name: playerName,
+          name: nextPlayerName,
           isHost: true,
           isBot: false,
           color: PLAYER_PALETTES[0].color,
@@ -277,12 +294,12 @@ export default function App() {
           connected: true,
           avatarUrl: avatarUrlRef.current ?? undefined,
         },
-        ...BOT_NAMES.slice(0, 3).map((botName, i) => ({
+        ...Array.from({ length: botCount }).map((_, i) => ({
           id: `bot-${i + 1}`,
-          name: `${botName} (Bot)`,
+          name: `${BOT_NAMES[i % BOT_NAMES.length]} (Bot)`,
           isHost: false,
           isBot: true,
-          color: PLAYER_PALETTES[i + 1].color,
+          color: PLAYER_PALETTES[(i + 1) % PLAYER_PALETTES.length].color,
           slotIndex: i + 1,
           connected: true,
         })),
@@ -291,11 +308,12 @@ export default function App() {
       lastSoloMembersRef.current = members;
       lastTargetKillsRef.current = scoreGoal;
       lastGameModeRef.current = mode;
+      lastMaxPlayersRef.current = capacity;
       lastMatchOptionsRef.current = options;
 
       const engine = engineRef.current;
       engine.isRemoteClient = false;
-      engine.initMatch(members, scoreGoal, 0, mode, options);
+      engine.initMatch(members, scoreGoal, 0, mode, options, capacity);
       syncPhase(engine.phase);
       refreshHudFromEngine();
     },
@@ -309,7 +327,8 @@ export default function App() {
       password: string,
       mode: GameMode,
       scoreGoal: number,
-      options: MatchOptions
+      options: MatchOptions,
+      capacity: PlayerCountOption
     ) => {
       sound.unlock();
       const net = netRef.current;
@@ -323,6 +342,7 @@ export default function App() {
       setLobbyName(name);
       setLobbyPassword(password);
       setGameMode(mode);
+      setMaxPlayers(capacity);
       setTargetKills(scoreGoal);
       setMatchOptions(options);
       localPlayerIdRef.current = net.localId;
@@ -340,6 +360,7 @@ export default function App() {
         lobbyName: name,
         password,
         gameMode: mode,
+        maxPlayers: capacity,
         targetKills: scoreGoal,
         matchOptions: options,
         avatarUrl: avatarUrlRef.current,
@@ -400,11 +421,12 @@ export default function App() {
     );
     const scoreGoal = lastTargetKillsRef.current;
     const mode = lastGameModeRef.current;
+    const capacity = lastMaxPlayersRef.current;
     const options = lastMatchOptionsRef.current;
     if (isSoloRef.current) {
       const engine = engineRef.current;
       engine.isRemoteClient = false;
-      engine.initMatch(members, scoreGoal, 0, mode, options);
+      engine.initMatch(members, scoreGoal, 0, mode, options, capacity);
       syncPhase(engine.phase);
       refreshHudFromEngine();
     } else if (netRef.current?.isHost) {
@@ -625,7 +647,7 @@ export default function App() {
         mouseScreenRef.current.y || cssH * 0.5,
         cssW,
         cssH,
-        engineRef.current.phase === 'FELHOUND'
+        engineRef.current.arenaMaxRadius
       );
 
       const now = performance.now();
@@ -672,7 +694,8 @@ export default function App() {
         if (!isSoloRef.current && net) {
           if (isHostRef.current) {
             snapTickCounter++;
-            if (snapTickCounter % 2 === 0 || cues.length > 0) {
+            const snapInterval = engine.players.length > 4 ? 3 : 2;
+            if (snapTickCounter % snapInterval === 0 || cues.length > 0) {
               net.sendSnapshot(engine.createSnapshot(cues));
             }
           } else {
@@ -730,6 +753,7 @@ export default function App() {
         isHost={isHost}
         statusText={lobbyStatus}
         members={lobbyMembers}
+        maxPlayers={maxPlayers}
         localPlayerId={localPlayerIdRef.current}
         playerName={playerName}
         onChangePlayerName={handleChangePlayerName}
@@ -739,9 +763,11 @@ export default function App() {
         avatarUrl={avatarUrl}
         onChangeAvatar={handleChangeAvatar}
         onChangeGameMode={(m) => netRef.current?.setGameMode(m)}
+        onChangeMaxPlayers={(c) => netRef.current?.setMaxPlayers(c)}
         onChangeTargetKills={(kills) => netRef.current?.setTargetKills(kills)}
         onChangeMatchOptions={(opts) => netRef.current?.setMatchOptions(opts)}
         onAddBot={() => netRef.current?.addBot()}
+        onFillAllBots={() => netRef.current?.fillAllBots()}
         onRemoveBot={(id) => netRef.current?.removeBot(id)}
         onStartMatch={() => netRef.current?.startMatch()}
         onLeave={handleReturnToTitle}
@@ -776,6 +802,7 @@ export default function App() {
 
       {phase === 'SHOP' && (
         <ShopOverlay
+          gameMode={engine.gameMode}
           roundSummary={engine.roundSummary}
           shopTimer={engine.shopTimer}
           players={engine.players}
