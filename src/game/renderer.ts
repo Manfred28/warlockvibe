@@ -1247,9 +1247,9 @@ export class WarlockRenderer {
         ctx.font = '800 10px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.fillStyle = '#09070a';
-        ctx.fillText('+1g BOUNTY', 1, bountyY + 1);
+        ctx.fillText('TOP-DOG', 1, bountyY + 1);
         ctx.fillStyle = '#facc15';
-        ctx.fillText('+1g BOUNTY', 0, bountyY);
+        ctx.fillText('TOP-DOG', 0, bountyY);
       }
     }
 
