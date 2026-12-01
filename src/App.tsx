@@ -42,6 +42,7 @@ import {
   PlayerInput,
   PlayerSacrifices,
   SkillKey,
+  SoundCue,
   UpgradeKey,
 } from './game/types';
 
@@ -799,6 +800,7 @@ export default function App() {
     let accumulator = 0;
     let hudTimer = 0;
     let snapTickCounter = 0;
+    let pendingNetCues: SoundCue[] = [];
 
     const buildLocalInput = (): PlayerInput => {
       const keys = heldKeysRef.current;
@@ -864,12 +866,20 @@ export default function App() {
 
         if (!isSoloRef.current && net) {
           if (isHostRef.current) {
+            if (cues.length > 0) {
+              for (const cue of cues) {
+                if (pendingNetCues.length < 6 && !pendingNetCues.includes(cue)) {
+                  pendingNetCues.push(cue);
+                }
+              }
+            }
             snapTickCounter++;
             const inCombat = engine.phase === 'PLAYING' || engine.phase === 'FELHOUND';
             const snapInterval = !inCombat ? 10 : engine.players.length > 4 ? 3 : 2;
             const phaseTransitioned = engine.phase !== phaseRef.current;
-            if (snapTickCounter % snapInterval === 0 || cues.length > 0 || phaseTransitioned) {
-              net.sendSnapshot(engine.createSnapshot(cues));
+            if (snapTickCounter % snapInterval === 0 || phaseTransitioned) {
+              net.sendSnapshot(engine.createSnapshot(pendingNetCues));
+              pendingNetCues = [];
             }
           } else {
             net.sendInput(input);

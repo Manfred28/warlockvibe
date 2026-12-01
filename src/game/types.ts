@@ -164,6 +164,7 @@ export interface Projectile {
   age: number;
   maxAge: number;
   reflectedCount: number;
+  reflectCooldown?: number; // Simulation-only brief lock to prevent 60Hz shield-to-shield traps
   supercharged: boolean; // True when dash-reflected, max-shield reflected, or lava-ball boosted
   hasSplash: boolean; // Lv 3 Fireball Size splash explosion
   hasHoming: boolean; // Lv 3 Fireball Speed slight homing

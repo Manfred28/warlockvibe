@@ -76,8 +76,13 @@ import {
   PLAYER_MOVE_ACCEL,
   PLAYER_PALETTES,
   PLAYER_RADIUS,
+  REFLECT_HITSTOP_COOLDOWN,
   REFLECT_MAX_RADIUS,
   REFLECT_MAX_SPEED,
+  REFLECT_MAX_VOLLEYS,
+  REFLECT_MIN_RADIUS,
+  REFLECT_REBOUNCE_COOLDOWN,
+  REFLECT_SIZE_DECAY_MULT,
   ROOT_ORB_MAX_AGE,
   ROOT_ORB_RADIUS,
   ROOT_ORB_SPEED,
@@ -200,6 +205,7 @@ export class WarlockEngine {
 
   // Juice / tactile feedback
   public hitstopTimer = 0;
+  private reflectHitstopCooldown = 0;
   public shakeMagnitude = 0;
   public shakeX = 0;
   public shakeY = 0;
@@ -259,6 +265,8 @@ export class WarlockEngine {
     this.shopAutoStartTimer = -1;
     this.roundEndHoldTimer = 0;
     this.countdownTimer = 0;
+    this.hitstopTimer = 0;
+    this.reflectHitstopCooldown = 0;
     this.projectiles = [];
     this.meteors = [];
     this.lavaPatches = [];
@@ -328,6 +336,8 @@ export class WarlockEngine {
     this.isTiebreakerRound = false;
     this.tiebreakerContenderIds = [];
     this.isPaused = false;
+    this.hitstopTimer = 0;
+    this.reflectHitstopCooldown = 0;
     this.felhoundNextRoundTimer = 0;
     this.killFeed = [];
     this.particles = [];
@@ -529,6 +539,8 @@ export class WarlockEngine {
     this.countdownTimer = 2.0;
     this.roundEndHoldTimer = 0;
     this.shopAutoStartTimer = -1;
+    this.hitstopTimer = 0;
+    this.reflectHitstopCooldown = 0;
     this.projectiles = [];
     this.meteors = [];
     this.lavaPatches = [];
@@ -957,6 +969,10 @@ export class WarlockEngine {
       this.lastRemoteLocalId = localPlayerId;
       this.stepRemoteClient(FIXED_DT);
       return;
+    }
+
+    if (this.reflectHitstopCooldown > 0) {
+      this.reflectHitstopCooldown = Math.max(0, this.reflectHitstopCooldown - FIXED_DT);
     }
 
     if (this.hitstopTimer > 0) {
@@ -2190,9 +2206,13 @@ export class WarlockEngine {
   }
 
   private stepProjectiles(dt: number): void {
+    const maxParticles = this.players.length > 4 ? 170 : 240;
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const proj = this.projectiles[i];
       proj.age += dt;
+      if (proj.reflectCooldown && proj.reflectCooldown > 0) {
+        proj.reflectCooldown = Math.max(0, proj.reflectCooldown - dt);
+      }
 
       // Lv 3 Fireball Speed: very slight forward-cone homing (ignores stealthed or bush-hidden targets!)
       if (proj.kind === 'fireball' && proj.hasHoming) {
@@ -2279,7 +2299,7 @@ export class WarlockEngine {
         }
       }
 
-      if (this.tick % 2 === 0) {
+      if (this.tick % 2 === 0 && this.particles.length < maxParticles) {
         const pColor =
           proj.kind === 'root_orb'
             ? '#34d399'
@@ -2359,7 +2379,13 @@ export class WarlockEngine {
 
         if (dist <= effectiveRadius + proj.radius) {
           if (reflectActive) {
-            this.reflectProjectile(p, proj);
+            if ((proj.reflectCooldown ?? 0) > 0) {
+              // Brief post-reflect immunity prevents 60Hz ping-pong between overlapping shields
+              continue;
+            }
+            if (this.reflectProjectile(p, proj)) {
+              consumed = true;
+            }
           } else if (p.dashInvulnTimer > 0) {
             // Lv 3 Flame Step dash invuln cancels out collided projectiles cleanly!
             consumed = true;
@@ -2464,15 +2490,43 @@ export class WarlockEngine {
     }
   }
 
-  private reflectProjectile(defender: PlayerState, proj: Projectile): void {
+  private reflectProjectile(defender: PlayerState, proj: Projectile): boolean {
+    const priorReflects = proj.reflectedCount;
+    const nextShrunkRadius =
+      proj.kind === 'fireball' && priorReflects >= 1
+        ? Math.round(proj.radius * REFLECT_SIZE_DECAY_MULT * 10) / 10
+        : proj.radius;
+
+    // Cleanly dissipate after max volleys or once a shrinking fireball becomes too small
+    if (
+      priorReflects >= REFLECT_MAX_VOLLEYS ||
+      (proj.kind === 'fireball' && priorReflects >= 1 && nextShrunkRadius < REFLECT_MIN_RADIUS)
+    ) {
+      this.emitSound('clash');
+      this.spawnBurst(proj.x, proj.y, 12, '#fde047', 200, 3.2);
+      if (this.shockwaves.length < 12) {
+        this.shockwaves.push({
+          x: proj.x,
+          y: proj.y,
+          radius: Math.max(6, proj.radius * 0.5),
+          maxRadius: Math.max(36, proj.radius * 2.1),
+          color: '#fde047',
+          lineWidth: 2.5,
+          alpha: 0.85,
+        });
+      }
+      this.spawnFloatingText(proj.x, proj.y - 22, 'FIZZLED!', '#fde047', 0.95);
+      return true;
+    }
+
     const playerSpeed = Math.hypot(defender.vx, defender.vy);
     const isDashReflect = defender.dashTimer > 0 || playerSpeed > PLAYER_MAX_SPEED * 1.45;
     const hasMaxShield = defender.upgrades.shieldCooldown >= 3;
-    // Diminishing bounce multiplier prevents runaway speed/size when two maxed shields volley back and forth
-    const volleyDamp = proj.reflectedCount === 0 ? 1.0 : proj.reflectedCount === 1 ? 0.5 : 0.2;
+    // Diminishing bounce multiplier prevents runaway speed when two maxed shields volley back and forth
+    const volleyDamp = priorReflects === 0 ? 1.0 : priorReflects === 1 ? 0.5 : 0.2;
 
     const baseSpeed = Math.max(proj.speed, FIREBALL_BASE_SPEED);
-    const speedBonus = playerSpeed * (isDashReflect ? 0.82 : 0.45) * (proj.reflectedCount >= 2 ? 0.55 : 1.0);
+    const speedBonus = playerSpeed * (isDashReflect ? 0.82 : 0.45) * (priorReflects >= 2 ? 0.55 : 1.0);
     const maxShieldSpeedBonus = hasMaxShield ? SHIELD_MAX_LV_SPEED_BONUS * volleyDamp : 0;
     const newSpeed = Math.min(REFLECT_MAX_SPEED, baseSpeed + speedBonus + maxShieldSpeedBonus);
 
@@ -2491,60 +2545,105 @@ export class WarlockEngine {
         Math.min(FIREBALL_SPLASH_MAX_FUSE, FIREBALL_SPLASH_AUTO_RANGE / Math.max(1, newSpeed))
       );
     }
-    proj.reflectedCount += 1;
+    proj.reflectedCount = priorReflects + 1;
+    proj.reflectCooldown = REFLECT_REBOUNCE_COOLDOWN;
     proj.supercharged = proj.supercharged || isDashReflect || hasMaxShield;
 
-    if (hasMaxShield) {
-      proj.radius = Math.min(
-        REFLECT_MAX_RADIUS,
-        proj.radius * (1 + (SHIELD_MAX_LV_SIZE_MULT - 1) * volleyDamp)
-      );
-    }
-    if (isDashReflect) {
-      proj.radius = Math.min(REFLECT_MAX_RADIUS, proj.radius * (1 + 0.1 * volleyDamp));
+    if (priorReflects === 0) {
+      // First reflect keeps full rewarding size bonuses
+      if (hasMaxShield) {
+        proj.radius = Math.min(REFLECT_MAX_RADIUS, proj.radius * SHIELD_MAX_LV_SIZE_MULT);
+      }
+      if (isDashReflect) {
+        proj.radius = Math.min(REFLECT_MAX_RADIUS, proj.radius * 1.1);
+      }
+    } else if (proj.kind === 'fireball') {
+      // Subsequent volleys shrink fireball radius so overlapping shields cannot lock into giant ping-pong lag
+      proj.radius = nextShrunkRadius;
     }
 
     const offset = defender.radius + proj.radius + 16;
     proj.x = defender.x + dirX * offset;
     proj.y = defender.y + dirY * offset;
 
+    const isRapidVolley = proj.reflectedCount > 1;
+    const allowHitstop = this.reflectHitstopCooldown <= 0 && proj.reflectedCount <= 2;
+
     if (isDashReflect || hasMaxShield) {
-      const label =
-        isDashReflect && hasMaxShield
+      const label = isRapidVolley
+        ? `VOLLEY ×${proj.reflectedCount}!`
+        : isDashReflect && hasMaxShield
           ? 'APEX DASH REFLECT!'
           : isDashReflect
             ? 'DASH REFLECT!'
             : 'APEX REFLECT!';
-      this.hitstopTimer = isDashReflect ? 0.062 : 0.048;
-      this.triggerShake(isDashReflect ? 11 : 8.5);
+      if (allowHitstop) {
+        this.hitstopTimer = isDashReflect ? 0.062 : 0.048;
+        this.reflectHitstopCooldown = REFLECT_HITSTOP_COOLDOWN;
+        this.triggerShake(isDashReflect ? 11 : 8.5);
+      } else {
+        this.triggerShake(3.5);
+      }
       this.emitSound('superReflect');
-      this.spawnBurst(proj.x, proj.y, isDashReflect ? 26 : 22, '#fef08a', 320, 4.5);
-      this.shockwaves.push({
-        x: defender.x,
-        y: defender.y,
-        radius: defender.radius + 8,
-        maxRadius: isDashReflect ? 96 : 84,
-        color: '#fef08a',
-        lineWidth: 4,
-        alpha: 1,
-      });
-      this.spawnFloatingText(defender.x, defender.y - 34, label, '#fef08a', isDashReflect ? 1.25 : 1.15);
+      this.spawnBurst(
+        proj.x,
+        proj.y,
+        isRapidVolley ? 10 : isDashReflect ? 26 : 22,
+        '#fef08a',
+        isRapidVolley ? 220 : 320,
+        isRapidVolley ? 3.4 : 4.5
+      );
+      if (this.shockwaves.length < 12) {
+        this.shockwaves.push({
+          x: defender.x,
+          y: defender.y,
+          radius: defender.radius + 8,
+          maxRadius: isRapidVolley ? 64 : isDashReflect ? 96 : 84,
+          color: '#fef08a',
+          lineWidth: isRapidVolley ? 2.8 : 4,
+          alpha: isRapidVolley ? 0.85 : 1,
+        });
+      }
+      this.spawnFloatingText(
+        defender.x,
+        defender.y - 34,
+        label,
+        '#fef08a',
+        isRapidVolley ? 1.05 : isDashReflect ? 1.25 : 1.15
+      );
     } else {
-      this.hitstopTimer = 0.036;
-      this.triggerShake(6);
+      const label = isRapidVolley ? `VOLLEY ×${proj.reflectedCount}` : 'PARRY!';
+      if (allowHitstop) {
+        this.hitstopTimer = 0.036;
+        this.reflectHitstopCooldown = REFLECT_HITSTOP_COOLDOWN;
+        this.triggerShake(6);
+      } else {
+        this.triggerShake(2.5);
+      }
       this.emitSound('reflect');
-      this.spawnBurst(proj.x, proj.y, 16, '#38bdf8', 220, 3.5);
-      this.shockwaves.push({
-        x: defender.x,
-        y: defender.y,
-        radius: defender.radius + 8,
-        maxRadius: 68,
-        color: '#38bdf8',
-        lineWidth: 3,
-        alpha: 0.95,
-      });
-      this.spawnFloatingText(defender.x, defender.y - 30, 'PARRY!', '#7dd3fc', 1.05);
+      this.spawnBurst(
+        proj.x,
+        proj.y,
+        isRapidVolley ? 8 : 16,
+        '#38bdf8',
+        isRapidVolley ? 170 : 220,
+        isRapidVolley ? 2.8 : 3.5
+      );
+      if (this.shockwaves.length < 12) {
+        this.shockwaves.push({
+          x: defender.x,
+          y: defender.y,
+          radius: defender.radius + 8,
+          maxRadius: isRapidVolley ? 54 : 68,
+          color: '#38bdf8',
+          lineWidth: isRapidVolley ? 2.2 : 3,
+          alpha: isRapidVolley ? 0.8 : 0.95,
+        });
+      }
+      this.spawnFloatingText(defender.x, defender.y - 30, label, '#7dd3fc', isRapidVolley ? 0.95 : 1.05);
     }
+
+    return false;
   }
 
   private hitPlayerWithProjectile(target: PlayerState, proj: Projectile): void {

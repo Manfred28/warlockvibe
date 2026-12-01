@@ -419,6 +419,11 @@ export const SHIELD_MAX_LV_SPEED_BONUS = 205;
 export const SHIELD_MAX_LV_SIZE_MULT = 1.14;
 export const REFLECT_MAX_SPEED = 1100;
 export const REFLECT_MAX_RADIUS = 54;
+export const REFLECT_REBOUNCE_COOLDOWN = 0.11; // Brief lock to prevent 60Hz shield-to-shield traps
+export const REFLECT_SIZE_DECAY_MULT = 0.78; // -22% fireball radius on each reflect after the 1st
+export const REFLECT_MIN_RADIUS = 7.5; // Dissipate cleanly if shrunk below this radius
+export const REFLECT_MAX_VOLLEYS = 5; // Hard cap on consecutive reflects per projectile
+export const REFLECT_HITSTOP_COOLDOWN = 0.28; // Min seconds between reflect-triggered hitstop freezes
 
 // Upgrade Level Curves (Index 0 = Base, 1 = Lv1, 2 = Lv2, 3 = Lv3)
 export const FIREBALL_RADIUS_BY_LEVEL = [13, 18.5, 25, 33] as const;
