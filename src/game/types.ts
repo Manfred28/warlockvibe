@@ -25,8 +25,7 @@ export type BaseRoundModifier =
   | 'sudden_death'
   | 'lava_balls'
   | 'felhound_arena'
-  | 'bushes'
-  | 'powerups';
+  | 'bushes';
 
 export type ToggleableModifier = BaseRoundModifier | 'mayhem';
 
@@ -54,6 +53,7 @@ export interface MatchOptions {
   modifiersEnabled: boolean;
   modifierChance: number; // 0..100 (default 15)
   enabledModifiers: Record<ToggleableModifier, boolean>;
+  powerupsEnabled: boolean;
   enabledPowerups: Record<PowerupKind, boolean>;
   skillsEnabled: boolean;
   underdogMode: boolean;
@@ -114,6 +114,9 @@ export interface PlayerState {
   dashDirX: number;
   dashDirY: number;
   doubleCastTimer: number;
+  fireballShotCount?: number; // Simulation-only counter for Lv 3 Haste double-cast every 2nd shot
+  pendingDoubleCastGroupId?: number; // Links primary shot to delayed echo fireball
+  pendingDoubleCastPrimaryHit?: boolean; // Disables echo homing if primary ball already hit
   shieldCd: number;
   shieldMaxCd: number;
   shieldTimer: number;
@@ -168,6 +171,9 @@ export interface Projectile {
   supercharged: boolean; // True when dash-reflected, max-shield reflected, or lava-ball boosted
   hasSplash: boolean; // Lv 3 Fireball Size splash explosion
   hasHoming: boolean; // Lv 3 Fireball Speed slight homing
+  homingScale?: number; // Simulation-only multiplier for homing effectiveness (reduced on echo casts)
+  isEcho?: boolean; // Simulation-only flag for Lv 3 Haste delayed 2nd ball
+  doubleCastGroupId?: number; // Simulation-only pair ID linking primary & echo balls
   lavaBoosted: boolean; // Passed through a Lava Ball modifier orb
   trail: Array<{ x: number; y: number; r: number }>;
 }
@@ -367,6 +373,7 @@ export interface NetworkSnapshot {
   roundNumber: number;
   targetKills: number;
   modifiersEnabled: boolean;
+  powerupsEnabled: boolean;
   skillsEnabled: boolean;
   underdogMode: boolean;
   rebalance1v1: boolean;

@@ -112,8 +112,8 @@ export const PLAYER_MOVE_ACCEL = 2650;
 export const PLAYER_MAX_SPEED = 182;
 export const PLAYER_FRICTION = 6.2;
 export const PLAYER_KNOCKBACK_FRICTION = 2.6;
-export const DASH_SPEED = 520;
-export const DASH_DURATION = 0.135;
+export const DASH_SPEED = 600;
+export const DASH_DURATION = 0.165;
 export const DASH_INVULN_MAX_DURATION = 0.5;
 
 // Combat & Lava (Lower lava DPS creates real survival tension when knocked out!)
@@ -167,13 +167,14 @@ export const LAVA_BALL_BOOST_SIZE_MULT = 1.45;
 export const LAVA_BALL_BOOST_DMG_MULT = 1.35;
 export const LAVA_BALL_BOOST_KB_MULT = 1.35;
 
-// Powerups Modifier Constants
+// Powerups Constants (Independent toggle from Map Modifiers)
 export const POWERUP_RADIUS = 16;
 export const POWERUP_BUFF_DURATION = 20.0; // Gigantism & Dwarfism expire in 20s
 export const POWERUP_HEAL_AMOUNT = 35;
 export const POWERUP_MAX_ON_ARENA = 3;
-export const POWERUP_SPAWN_INTERVAL_MIN = 4.2;
-export const POWERUP_SPAWN_INTERVAL_MAX = 6.5;
+export const POWERUP_SPAWN_INTERVAL_MIN = 6.2;
+export const POWERUP_SPAWN_INTERVAL_MAX = 9.2;
+export const POWERUP_MIN_PLAYER_DIST = 115; // Min distance from every alive player when spawning
 export const POWERUP_DESPAWN_TIME = 18.0;
 export const GIGANTISM_RADIUS_MULT = 1.38;
 export const GIGANTISM_FIREBALL_SIZE_MULT = 1.42;
@@ -205,7 +206,6 @@ export const BASE_ROUND_MODIFIERS: BaseRoundModifier[] = [
   'lava_balls',
   'felhound_arena',
   'bushes',
-  'powerups',
 ];
 
 export const ALL_TOGGLEABLE_MODIFIERS: ToggleableModifier[] = [
@@ -246,7 +246,6 @@ export function createDefaultEnabledModifiers(): Record<ToggleableModifier, bool
     lava_balls: true,
     felhound_arena: true,
     bushes: true,
-    powerups: true,
     mayhem: true,
   };
 }
@@ -264,6 +263,7 @@ export function createDefaultMatchOptions(): MatchOptions {
     modifiersEnabled: false,
     modifierChance: DEFAULT_MODIFIER_CHANCE,
     enabledModifiers: createDefaultEnabledModifiers(),
+    powerupsEnabled: false,
     enabledPowerups: createDefaultEnabledPowerups(),
     skillsEnabled: false,
     underdogMode: false,
@@ -277,13 +277,19 @@ export function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions
     typeof raw?.modifierChance === 'number' && Number.isFinite(raw.modifierChance)
       ? Math.max(0, Math.min(100, Math.round(raw.modifierChance)))
       : DEFAULT_MODIFIER_CHANCE;
+  const enabledModifiers = createDefaultEnabledModifiers();
+  if (raw?.enabledModifiers) {
+    for (const mod of ALL_TOGGLEABLE_MODIFIERS) {
+      if (typeof raw.enabledModifiers[mod] === 'boolean') {
+        enabledModifiers[mod] = raw.enabledModifiers[mod];
+      }
+    }
+  }
   return {
     modifiersEnabled: raw?.modifiersEnabled ?? defaults.modifiersEnabled,
     modifierChance: chance,
-    enabledModifiers: {
-      ...createDefaultEnabledModifiers(),
-      ...(raw?.enabledModifiers ?? {}),
-    },
+    enabledModifiers,
+    powerupsEnabled: raw?.powerupsEnabled ?? defaults.powerupsEnabled,
     enabledPowerups: {
       ...createDefaultEnabledPowerups(),
       ...(raw?.enabledPowerups ?? {}),
@@ -331,19 +337,13 @@ export const MODIFIER_META: Record<
   bushes: {
     name: 'Shadow Bushes',
     shortLabel: 'BUSHES',
-    description: 'Outer vertical & inner horizontal bushes conceal warlocks. Fireballs briefly burn them; lava destroys them.',
+    description: 'Outer vertical, inner horizontal & central bushes conceal warlocks. Fireballs briefly burn them; lava destroys them.',
     color: '#4ade80',
-  },
-  powerups: {
-    name: 'Powerups',
-    shortLabel: 'POWERUPS',
-    description: 'Heal, Gigantism (bigger hitbox & fireballs), and Dwarfism (smaller hitbox & speed boost) spawn on the arena. Buffs last 20s.',
-    color: '#2dd4bf',
   },
   mayhem: {
     name: 'Mayhem',
     shortLabel: 'MAYHEM',
-    description: 'Two random modifiers trigger at the exact same time!',
+    description: 'Two random map modifiers trigger at the exact same time!',
     color: '#f472b6',
   },
 };
@@ -412,6 +412,7 @@ export const FIREBALL_SPLASH_KB_RATIO = 0.54;
 export const FIREBALL_SPLASH_AUTO_RANGE = 470; // Auto-detonates after traveling this far
 export const FIREBALL_SPLASH_MAX_FUSE = 1.5; // Max flight seconds before auto-detonation
 export const FIREBALL_HOMING_TURN_RATE = 0.65; // Very slight forward-cone homing (rad/s)
+export const FIREBALL_ECHO_HOMING_MULT = 0.55; // Reduced homing on Lv 3 Double Cast 2nd ball (0 if 1st ball hits)
 export const FIREBALL_DOUBLE_CAST_DELAY = 0.17; // Slight delay before second cast at Lv 3 Haste
 
 // Max-Level Reflect Bonus & Safe Ping-Pong Caps
@@ -433,7 +434,7 @@ export const MAX_HP_BY_LEVEL = [100, 125, 155, 200] as const;
 export const EXTRA_LIVES_BY_LEVEL = [0, 0, 0, 1] as const;
 export const EXTRA_LIFE_REVIVE_HP_RATIO = [0, 0, 0, 0.5] as const;
 export const DASH_CD_BY_LEVEL = [2.15, 1.78, 1.45, 1.15] as const;
-export const DASH_DURATION_BY_LEVEL = [0.135, 0.1485, 0.162, 0.1755] as const; // +10% dash range per upgrade level
+export const DASH_DURATION_BY_LEVEL = [0.165, 0.1815, 0.198, 0.2145] as const; // +10% dash range per upgrade level
 export const DASH_KNOCKBACK_BY_LEVEL = [500, 585, 675, 770] as const;
 export const SHIELD_CD_BY_LEVEL = [4.7, 3.95, 3.3, 2.7] as const;
 export const SHIELD_DURATION_BY_LEVEL = [0.62, 0.69, 0.76, 0.84] as const;
@@ -453,7 +454,7 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
     key: 'fireballSpeed',
     name: 'Fireball Speed',
     shortLabel: 'Speed',
-    description: 'Faster projectiles hit with much stronger knockback & clash power; max level adds slight homing.',
+    description: 'Faster projectiles hit with stronger knockback & clash power; max level adds slight homing.',
     prices: [1, 3, 5],
     levelLabels: ['330 px/s', '385 px/s', '440 px/s', '505 px/s · Homing'],
   },
@@ -461,9 +462,9 @@ export const UPGRADE_DEFS: UpgradeDefinition[] = [
     key: 'fireballCooldown',
     name: 'Fireball Haste',
     shortLabel: 'Cast CD',
-    description: 'Shorter cooldown between casts; max level double-casts a second fireball after a slight delay.',
+    description: 'Shorter cooldown between casts; max level double-casts a second fireball on every 2nd shot.',
     prices: [1, 3, 5],
-    levelLabels: ['1.75s', '1.58s', '1.41s', '1.25s · Double Cast'],
+    levelLabels: ['1.75s', '1.58s', '1.41s', '1.25s · 2x Every 2nd'],
   },
   {
     key: 'extraLife',
@@ -548,7 +549,7 @@ export function getProjectileDamage(radius: number): number {
 export function getProjectileKnockback(radius: number, speed: number): number {
   const sizeScale = radius / FIREBALL_BASE_RADIUS;
   const speedScale = Math.max(0.75, Math.min(2.6, speed / FIREBALL_BASE_SPEED));
-  return FIREBALL_BASE_KNOCKBACK * Math.pow(sizeScale, 0.56) * Math.pow(speedScale, 0.78);
+  return FIREBALL_BASE_KNOCKBACK * Math.pow(sizeScale, 0.56) * Math.pow(speedScale, 0.56);
 }
 
 export function getProjectileClashPower(radius: number, speed: number, supercharged: boolean): number {

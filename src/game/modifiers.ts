@@ -13,6 +13,7 @@ import {
   POWERUP_HEAL_AMOUNT,
   POWERUP_MAX_ON_ARENA,
   POWERUP_META,
+  POWERUP_MIN_PLAYER_DIST,
   POWERUP_RADIUS,
   POWERUP_SPAWN_INTERVAL_MAX,
   POWERUP_SPAWN_INTERVAL_MIN,
@@ -39,23 +40,20 @@ export interface ModifierRollResult {
 }
 
 /**
- * Modular round modifier roller honoring modifierChance, individual modifier toggles,
- * powerup sub-toggles, and Mayhem (2 concurrent base modifiers).
+ * Modular round map-modifier roller honoring modifierChance, individual map modifier toggles,
+ * and Mayhem (2 concurrent base map modifiers). Powerups are toggled independently.
  */
 export function rollRoundModifiers(params: {
   modifiersEnabled: boolean;
   modifierChance: number;
   enabledModifiers: Record<ToggleableModifier, boolean>;
-  enabledPowerups: Record<PowerupKind, boolean>;
 }): ModifierRollResult {
-  const { modifiersEnabled, modifierChance, enabledModifiers, enabledPowerups } = params;
+  const { modifiersEnabled, modifierChance, enabledModifiers } = params;
   if (!modifiersEnabled || modifierChance <= 0) {
     return { activeModifiers: [], mayhemTriggered: false };
   }
 
-  const anyPowerupEnabled = ALL_POWERUP_KINDS.some((k) => enabledPowerups[k]);
-  const isModSelectable = (m: ToggleableModifier) =>
-    enabledModifiers[m] && (m !== 'powerups' || anyPowerupEnabled);
+  const isModSelectable = (m: ToggleableModifier) => Boolean(enabledModifiers[m]);
 
   const enabledPool = ALL_TOGGLEABLE_MODIFIERS.filter(isModSelectable);
   if (enabledPool.length === 0 || Math.random() * 100 >= modifierChance) {
@@ -66,7 +64,7 @@ export function rollRoundModifiers(params: {
   if (picked === 'mayhem') {
     let basePool = BASE_ROUND_MODIFIERS.filter(isModSelectable);
     if (basePool.length < 2) {
-      basePool = BASE_ROUND_MODIFIERS.filter((m) => m !== 'powerups' || anyPowerupEnabled);
+      basePool = [...BASE_ROUND_MODIFIERS];
     }
     if (basePool.length < 2) {
       return { activeModifiers: basePool.slice(0, 1), mayhemTriggered: false };
@@ -126,6 +124,20 @@ export function generateBushLayout(
     }
   }
 
+  // Single central bush in the middle of the map
+  const centerSize = Math.max(54, Math.round(86 * Math.min(1.15, scale)));
+  bushes.push({
+    id: nextId(),
+    x: 0,
+    y: 0,
+    width: centerSize,
+    height: centerSize,
+    state: 'intact',
+    stateTimer: 0,
+    maxTimer: 0,
+    burnedBy: null,
+  });
+
   return bushes;
 }
 
@@ -141,6 +153,7 @@ export interface ModifierStepContext {
   powerups: PowerupPickup[];
   particles: Particle[];
   shockwaves: Shockwave[];
+  powerupsEnabled: boolean;
   enabledPowerups: Record<PowerupKind, boolean>;
   lavaSoundAccum: Map<string, number>;
   meteorSpawnTimer: number;
@@ -359,8 +372,8 @@ export function stepModularHazardsAndPowerups(ctx: ModifierStepContext): Modifie
     }
   }
 
-  // 4. Powerups modifier (Heal, Gigantism, Dwarfism)
-  if (ctx.hasModifier('powerups')) {
+  // 4. Independent Powerups (Heal, Gigantism, Dwarfism) — separate from Map Modifiers
+  if (ctx.powerupsEnabled) {
     const enabledKinds: PowerupKind[] = [];
     for (let i = 0; i < ALL_POWERUP_KINDS.length; i++) {
       const k = ALL_POWERUP_KINDS[i];
@@ -370,28 +383,48 @@ export function stepModularHazardsAndPowerups(ctx: ModifierStepContext): Modifie
     if (enabledKinds.length > 0) {
       powerupSpawnTimer -= dt;
       if (powerupSpawnTimer <= 0 && ctx.powerups.length < POWERUP_MAX_ON_ARENA) {
-        powerupSpawnTimer =
-          POWERUP_SPAWN_INTERVAL_MIN +
-          Math.random() * (POWERUP_SPAWN_INTERVAL_MAX - POWERUP_SPAWN_INTERVAL_MIN);
         const kind = enabledKinds[Math.floor(Math.random() * enabledKinds.length)];
         const maxSpawnR = Math.max(36, ctx.arenaRadius * 0.78);
+        const minPlayerDist = Math.min(
+          POWERUP_MIN_PLAYER_DIST,
+          Math.max(64, ctx.arenaRadius * 0.42)
+        );
+        const minPlayerDistSq = minPlayerDist * minPlayerDist;
+
+        let foundSpot = false;
         let px = 0;
         let py = 0;
-        for (let attempt = 0; attempt < 10; attempt++) {
+        for (let attempt = 0; attempt < 24; attempt++) {
           const a = Math.random() * Math.PI * 2;
           const r = Math.sqrt(Math.random()) * maxSpawnR;
           const cx = Math.cos(a) * r;
           const cy = Math.sin(a) * r;
           let tooClose = false;
-          for (let j = 0; j < ctx.powerups.length; j++) {
-            const ex = ctx.powerups[j];
-            const ddx = ex.x - cx;
-            const ddy = ex.y - cy;
-            if (ddx * ddx + ddy * ddy < 68 * 68) {
+
+          // Keep a minimum fair distance from every alive player
+          for (let pi = 0; pi < players.length; pi++) {
+            const pl = players[pi];
+            if (!pl.alive) continue;
+            const ddx = pl.x - cx;
+            const ddy = pl.y - cy;
+            if (ddx * ddx + ddy * ddy < minPlayerDistSq) {
               tooClose = true;
               break;
             }
           }
+
+          if (!tooClose) {
+            for (let j = 0; j < ctx.powerups.length; j++) {
+              const ex = ctx.powerups[j];
+              const ddx = ex.x - cx;
+              const ddy = ex.y - cy;
+              if (ddx * ddx + ddy * ddy < 72 * 72) {
+                tooClose = true;
+                break;
+              }
+            }
+          }
+
           if (!tooClose) {
             for (let j = 0; j < ctx.lavaPatches.length; j++) {
               const lp = ctx.lavaPatches[j];
@@ -404,20 +437,33 @@ export function stepModularHazardsAndPowerups(ctx: ModifierStepContext): Modifie
               }
             }
           }
-          px = cx;
-          py = cy;
-          if (!tooClose) break;
+
+          if (!tooClose) {
+            px = cx;
+            py = cy;
+            foundSpot = true;
+            break;
+          }
         }
-        ctx.powerups.push({
-          id: ctx.nextHazardId(),
-          kind,
-          x: px,
-          y: py,
-          radius: POWERUP_RADIUS,
-          age: 0,
-          maxAge: POWERUP_DESPAWN_TIME,
-        });
-        ctx.spawnBurst(px, py, 10, POWERUP_META[kind].color, 110, 2.8);
+
+        if (foundSpot) {
+          powerupSpawnTimer =
+            POWERUP_SPAWN_INTERVAL_MIN +
+            Math.random() * (POWERUP_SPAWN_INTERVAL_MAX - POWERUP_SPAWN_INTERVAL_MIN);
+          ctx.powerups.push({
+            id: ctx.nextHazardId(),
+            kind,
+            x: px,
+            y: py,
+            radius: POWERUP_RADIUS,
+            age: 0,
+            maxAge: POWERUP_DESPAWN_TIME,
+          });
+          ctx.spawnBurst(px, py, 10, POWERUP_META[kind].color, 110, 2.8);
+        } else {
+          // Arena is currently too crowded around players; retry shortly rather than spawning unfairly close
+          powerupSpawnTimer = 1.2;
+        }
       }
     }
   }

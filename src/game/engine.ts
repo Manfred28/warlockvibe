@@ -44,6 +44,7 @@ import {
   FIREBALL_BASE_RADIUS,
   FIREBALL_BASE_SPEED,
   FIREBALL_DOUBLE_CAST_DELAY,
+  FIREBALL_ECHO_HOMING_MULT,
   FIREBALL_HOMING_TURN_RATE,
   FIREBALL_MAX_AGE,
   FIREBALL_SPEED_BY_LEVEL,
@@ -159,6 +160,7 @@ export class WarlockEngine {
   public modifiersEnabled = false;
   public modifierChance = DEFAULT_MODIFIER_CHANCE;
   public enabledModifiers: Record<ToggleableModifier, boolean> = createDefaultEnabledModifiers();
+  public powerupsEnabled = false;
   public enabledPowerups: Record<PowerupKind, boolean> = createDefaultEnabledPowerups();
   public skillsEnabled = false;
   public underdogMode = false;
@@ -221,6 +223,7 @@ export class WarlockEngine {
 
   private botController = new BotController();
   private nextProjId = 1;
+  private nextDoubleCastGroupId = 1;
   private nextHazardId = 1;
   private nextFeedId = 1;
   private meteorSpawnTimer = 0;
@@ -317,6 +320,7 @@ export class WarlockEngine {
       ...createDefaultEnabledModifiers(),
       ...(options.enabledModifiers ?? {}),
     };
+    this.powerupsEnabled = Boolean(options.powerupsEnabled);
     this.enabledPowerups = {
       ...createDefaultEnabledPowerups(),
       ...(options.enabledPowerups ?? {}),
@@ -554,19 +558,18 @@ export class WarlockEngine {
     this.roundSummary = null;
     this.lavaSoundAccum.clear();
 
-    // Roll configurable chance for a random Round Modifier (including Mayhem = 2 at once!)
+    // Roll configurable chance for a random Map Modifier (including Mayhem = 2 at once!)
     const rolled = rollRoundModifiers({
       modifiersEnabled: this.modifiersEnabled,
       modifierChance: this.modifierChance,
       enabledModifiers: this.enabledModifiers,
-      enabledPowerups: this.enabledPowerups,
     });
     this.activeModifiers = rolled.activeModifiers;
     this.mayhemTriggered = rolled.mayhemTriggered;
 
     this.meteorSpawnTimer = 1.1;
     this.lavaBallSpawnTimer = 0.8;
-    this.powerupSpawnTimer = 1.8;
+    this.powerupSpawnTimer = 3.5;
 
     if (this.mayhemTriggered && this.activeModifiers.length >= 2) {
       const m1 = MODIFIER_META[this.activeModifiers[0]];
@@ -611,6 +614,9 @@ export class WarlockEngine {
       p.dashTimer = 0;
       p.dashInvulnTimer = 0;
       p.doubleCastTimer = 0;
+      p.fireballShotCount = 0;
+      p.pendingDoubleCastGroupId = 0;
+      p.pendingDoubleCastPrimaryHit = false;
       p.shieldCd = 0;
       p.shieldTimer = 0;
       p.skillCd = 0;
@@ -728,6 +734,9 @@ export class WarlockEngine {
       p.dashTimer = 0;
       p.dashInvulnTimer = 0;
       p.doubleCastTimer = 0;
+      p.fireballShotCount = 0;
+      p.pendingDoubleCastGroupId = 0;
+      p.pendingDoubleCastPrimaryHit = false;
       p.shieldCd = 0;
       p.shieldTimer = 0;
       p.skillCd = 0;
@@ -1630,6 +1639,7 @@ export class WarlockEngine {
       powerups: this.powerups,
       particles: this.particles,
       shockwaves: this.shockwaves,
+      powerupsEnabled: this.powerupsEnabled && !this.isTiebreakerRound,
       enabledPowerups: this.enabledPowerups,
       lavaSoundAccum: this.lavaSoundAccum,
       meteorSpawnTimer: this.meteorSpawnTimer,
@@ -2167,6 +2177,40 @@ export class WarlockEngine {
     const maxAge = hasSplash
       ? Math.min(FIREBALL_SPLASH_MAX_FUSE, FIREBALL_SPLASH_AUTO_RANGE / Math.max(1, speed))
       : FIREBALL_MAX_AGE;
+
+    let doubleCastGroupId: number | undefined;
+    let hasHoming = p.upgrades.fireballSpeed >= 3;
+    let homingScale = hasHoming ? 1.0 : 0;
+
+    if (!isEcho) {
+      p.fireballCd = p.fireballMaxCd;
+      // Lv 3 Fireball Haste: every 2nd shot double-casts a delayed echo fireball
+      if (p.upgrades.fireballCooldown >= 3) {
+        p.fireballShotCount = (p.fireballShotCount ?? 0) + 1;
+        if (p.fireballShotCount % 2 === 0) {
+          doubleCastGroupId = this.nextDoubleCastGroupId++;
+          p.doubleCastTimer = FIREBALL_DOUBLE_CAST_DELAY;
+          p.pendingDoubleCastGroupId = doubleCastGroupId;
+          p.pendingDoubleCastPrimaryHit = false;
+        }
+      }
+    } else {
+      doubleCastGroupId = p.pendingDoubleCastGroupId || undefined;
+      const primaryAlreadyHit = Boolean(p.pendingDoubleCastPrimaryHit);
+      if (hasHoming) {
+        if (primaryAlreadyHit) {
+          // First ball already connected: disable homing on the echo ball
+          hasHoming = false;
+          homingScale = 0;
+        } else {
+          // Second ball has reduced homing effectiveness
+          homingScale = FIREBALL_ECHO_HOMING_MULT;
+        }
+      }
+      p.pendingDoubleCastGroupId = 0;
+      p.pendingDoubleCastPrimaryHit = false;
+    }
+
     this.projectiles.push({
       id: this.nextProjId++,
       ownerId: p.id,
@@ -2184,17 +2228,13 @@ export class WarlockEngine {
       reflectedCount: 0,
       supercharged: false,
       hasSplash,
-      hasHoming: p.upgrades.fireballSpeed >= 3,
+      hasHoming,
+      homingScale,
+      isEcho,
+      doubleCastGroupId,
       lavaBoosted: false,
       trail: [],
     });
-
-    if (!isEcho) {
-      p.fireballCd = p.fireballMaxCd;
-      if (p.upgrades.fireballCooldown >= 3) {
-        p.doubleCastTimer = FIREBALL_DOUBLE_CAST_DELAY;
-      }
-    }
     p.castRecoilTimer = 0.14;
     if (p.rootedTimer <= 0) {
       const recoil = isEcho ? 14 : 28;
@@ -2239,7 +2279,7 @@ export class WarlockEngine {
           let diff = bestTargetAngle - curAngle;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
-          const maxTurn = FIREBALL_HOMING_TURN_RATE * dt;
+          const maxTurn = FIREBALL_HOMING_TURN_RATE * (proj.homingScale ?? 1) * dt;
           const nextAngle =
             Math.abs(diff) <= maxTurn ? bestTargetAngle : curAngle + Math.sign(diff) * maxTurn;
           const spd = Math.hypot(proj.vx, proj.vy) || proj.speed;
@@ -2652,6 +2692,22 @@ export class WarlockEngine {
       return;
     }
 
+    // If the 1st ball of a double-cast connects, disable homing on its paired 2nd (echo) ball
+    if (proj.doubleCastGroupId && !proj.isEcho) {
+      for (const pl of this.players) {
+        if (pl.id === proj.ownerId && pl.pendingDoubleCastGroupId === proj.doubleCastGroupId) {
+          pl.pendingDoubleCastPrimaryHit = true;
+          break;
+        }
+      }
+      for (const other of this.projectiles) {
+        if (other.isEcho && other.doubleCastGroupId === proj.doubleCastGroupId) {
+          other.hasHoming = false;
+          other.homingScale = 0;
+        }
+      }
+    }
+
     const lavaDmgMult = proj.lavaBoosted ? LAVA_BALL_BOOST_DMG_MULT : 1.0;
     const lavaKbMult = proj.lavaBoosted ? LAVA_BALL_BOOST_KB_MULT : 1.0;
     const dmg = getProjectileDamage(proj.radius) * (proj.supercharged ? 1.25 : 1.0) * lavaDmgMult;
@@ -2776,6 +2832,8 @@ export class WarlockEngine {
 
   private handlePlayerDeath(victim: PlayerState, killerId: string | null, byLava: boolean): void {
     victim.doubleCastTimer = 0;
+    victim.pendingDoubleCastGroupId = 0;
+    victim.pendingDoubleCastPrimaryHit = false;
     victim.dashInvulnTimer = 0;
     victim.stealthTimer = 0;
     victim.iceBlockTimer = 0;
@@ -4055,6 +4113,7 @@ export class WarlockEngine {
       roundNumber: this.roundNumber,
       targetKills: this.targetKills,
       modifiersEnabled: this.modifiersEnabled,
+      powerupsEnabled: this.powerupsEnabled,
       skillsEnabled: this.skillsEnabled,
       underdogMode: this.underdogMode,
       rebalance1v1: this.rebalance1v1,
@@ -4226,6 +4285,7 @@ export class WarlockEngine {
     this.roundNumber = snap.roundNumber;
     this.targetKills = snap.targetKills;
     this.modifiersEnabled = snap.modifiersEnabled ?? false;
+    this.powerupsEnabled = Boolean(snap.powerupsEnabled);
     this.skillsEnabled = snap.skillsEnabled ?? false;
     this.underdogMode = Boolean(snap.underdogMode);
     this.rebalance1v1 = Boolean(snap.rebalance1v1);

@@ -34,6 +34,7 @@ export function matchOptionsEqual(a: MatchOptions, b: MatchOptions): boolean {
   if (
     na.modifiersEnabled !== nb.modifiersEnabled ||
     na.modifierChance !== nb.modifierChance ||
+    na.powerupsEnabled !== nb.powerupsEnabled ||
     na.skillsEnabled !== nb.skillsEnabled ||
     na.underdogMode !== nb.underdogMode ||
     na.rebalance1v1 !== nb.rebalance1v1

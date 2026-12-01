@@ -51,7 +51,7 @@ function formatEffectiveUpgradeLabel(
     }
     case 'fireballCooldown': {
       const cd = getEffectiveFireballCd(simUpgrades, player.sacrifices, rebalance1v1, false);
-      return level >= 3 ? `${cd.toFixed(2)}s · 2x Cast` : `${cd.toFixed(2)}s CD`;
+      return level >= 3 ? `${cd.toFixed(2)}s · 2x/2nd` : `${cd.toFixed(2)}s CD`;
     }
     case 'dashCooldown': {
       const cd = getEffectiveDashCd(simUpgrades, player.sacrifices, rebalance1v1, false);

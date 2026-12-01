@@ -70,6 +70,7 @@ interface PackedMeta {
   mp: PlayerCountOption;
   tk: number;
   me: number;
+  pe?: number;
   se: number;
   ud: number;
   r1v1?: number;
@@ -210,6 +211,7 @@ export class SnapshotPacker {
       mp: snap.maxPlayers,
       tk: snap.targetKills,
       me: snap.modifiersEnabled ? 1 : 0,
+      pe: snap.powerupsEnabled ? 1 : 0,
       se: snap.skillsEnabled ? 1 : 0,
       ud: snap.underdogMode ? 1 : 0,
       r1v1: snap.rebalance1v1 ? 1 : 0,
@@ -700,6 +702,7 @@ export class SnapshotUnpacker {
       roundNumber: pk.r,
       targetKills: meta.tk,
       modifiersEnabled: meta.me === 1,
+      powerupsEnabled: meta.pe === 1,
       skillsEnabled: meta.se === 1,
       underdogMode: meta.ud === 1,
       rebalance1v1: meta.r1v1 === 1,

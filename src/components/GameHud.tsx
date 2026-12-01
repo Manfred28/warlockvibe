@@ -36,6 +36,7 @@ export interface HudState {
   activeModifiers: RoundModifier[];
   mayhemTriggered: boolean;
   isTiebreakerRound: boolean;
+  powerupsEnabled: boolean;
   skillsEnabled: boolean;
   underdogMode: boolean;
   rebalance1v1: boolean;
@@ -263,6 +264,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </span>
                     </React.Fragment>
                   ))}
+                </>
+              )}
+              {hud.powerupsEnabled && (
+                <>
+                  <span className="text-[#786b63]">·</span>
+                  <span className="font-mono-num font-bold text-teal-300 tracking-wide">
+                    POWERUPS
+                  </span>
                 </>
               )}
               {hud.rebalance1v1 && (

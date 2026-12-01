@@ -163,8 +163,12 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
       <div className="space-y-1.5 text-xs">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono-num">
           <span className={matchOptions.modifiersEnabled ? 'text-amber-300' : 'text-[#786d65]'}>
-            Modifiers:{' '}
+            Map Modifiers:{' '}
             {matchOptions.modifiersEnabled ? `ON (${matchOptions.modifierChance}%)` : 'OFF'}
+          </span>
+          <span className="text-[#564b46]">·</span>
+          <span className={matchOptions.powerupsEnabled ? 'text-teal-300' : 'text-[#786d65]'}>
+            Powerups: {matchOptions.powerupsEnabled ? 'ON' : 'OFF'}
           </span>
           <span className="text-[#564b46]">·</span>
           <span className={matchOptions.skillsEnabled ? 'text-purple-300' : 'text-[#786d65]'}>
@@ -180,22 +184,21 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
           </span>
         </div>
 
+        {matchOptions.powerupsEnabled && (
+          <div className="text-[11px] text-[#b2a69c]">
+            <span className="text-teal-300/80">Powerups: </span>
+            {activePups.length > 0
+              ? activePups.map((k) => POWERUP_META[k].name).join(' · ')
+              : 'None enabled'}
+          </div>
+        )}
+
         {matchOptions.modifiersEnabled && (
           <div className="text-[11px] text-[#b2a69c]">
-            <span className="text-[#8f8278]">Pool: </span>
+            <span className="text-amber-300/80">Map Modifiers: </span>
             {activeMods.length > 0
               ? activeMods.map((m) => MODIFIER_META[m].name).join(' · ')
               : 'None enabled'}
-            {matchOptions.enabledModifiers.powerups && (
-              <span className="text-[#8f8278]">
-                {' '}
-                (Powerups:{' '}
-                {activePups.length > 0
-                  ? activePups.map((k) => POWERUP_META[k].name).join(', ')
-                  : 'None'}
-                )
-              </span>
-            )}
           </div>
         )}
       </div>
@@ -315,35 +318,19 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
         )}
       </div>
 
-      {/* Modular Core Arena Rule Toggles */}
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => updateOptions({ modifiersEnabled: !matchOptions.modifiersEnabled })}
-          title="Enable random environmental modifiers each round"
-          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
-            matchOptions.modifiersEnabled
-              ? 'bg-orange-600/20 border-orange-500/70 text-amber-200'
-              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
-          }`}
-        >
-          <span className="truncate">Modifiers ({matchOptions.modifierChance}%)</span>
-          <span className="font-mono-num text-[10px] shrink-0">
-            {matchOptions.modifiersEnabled ? 'ON' : 'OFF'}
-          </span>
-        </button>
-
+      {/* Gameplay Rules */}
+      <div className="grid grid-cols-3 gap-2">
         <button
           type="button"
           onClick={() => updateOptions({ skillsEnabled: !matchOptions.skillsEnabled })}
           title="Each player picks 1 locked utility skill at match start (Stealth, Ice Block, Root Orb, Blink)"
-          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
             matchOptions.skillsEnabled
               ? 'bg-purple-600/20 border-purple-400/70 text-purple-200'
               : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
           }`}
         >
-          <span className="truncate">Warlock Skills</span>
+          <span className="truncate">Skills</span>
           <span className="font-mono-num text-[10px] shrink-0">
             {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
           </span>
@@ -352,14 +339,14 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
         <button
           type="button"
           onClick={() => updateOptions({ underdogMode: !matchOptions.underdogMode })}
-          title="Players 2+ kills behind the leader see private bounty markers on higher-kill opponents and earn +1g per bounty kill"
-          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+          title="Players 2+ kills behind the leader see private TOP-DOG markers on higher-kill opponents and earn +1g per bounty kill"
+          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
             matchOptions.underdogMode
               ? 'bg-yellow-500/20 border-yellow-400/70 text-yellow-200'
               : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
           }`}
         >
-          <span className="truncate">Underdog Mode</span>
+          <span className="truncate">Underdog</span>
           <span className="font-mono-num text-[10px] shrink-0">
             {matchOptions.underdogMode ? 'ON' : 'OFF'}
           </span>
@@ -369,13 +356,13 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
           type="button"
           onClick={() => updateOptions({ rebalance1v1: !matchOptions.rebalance1v1 })}
           title="30% smaller initial & final arena, 30% lower base cooldowns (Fireball, Dash, Reflect), 20% shorter Reflect duration, 0g kill gold"
-          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
             matchOptions.rebalance1v1
               ? 'bg-sky-600/20 border-sky-400/70 text-sky-200'
               : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
           }`}
         >
-          <span className="truncate">1v1 Rebalance</span>
+          <span className="truncate">1v1 Rules</span>
           <span className="font-mono-num text-[10px] shrink-0">
             {matchOptions.rebalance1v1 ? 'ON' : 'OFF'}
           </span>
@@ -389,115 +376,161 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
         </div>
       )}
 
-      {/* Random Modifiers Sub-Panel */}
-      {matchOptions.modifiersEnabled && (
-        <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-3">
-            <label
-              htmlFor={`${idPrefix}-mod-chance`}
-              className="text-[11px] font-medium text-[#b2a69c] whitespace-nowrap"
-            >
-              Trigger Chance
-            </label>
-            <input
-              id={`${idPrefix}-mod-chance`}
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={matchOptions.modifierChance}
-              onChange={(e) => updateOptions({ modifierChance: Number(e.target.value) })}
-              className="flex-1 accent-orange-500 cursor-pointer h-1.5"
-            />
-            <span className="font-mono-num text-xs font-semibold text-amber-300 w-9 text-right">
-              {matchOptions.modifierChance}%
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
-            <span>
-              Modifier Pool ({enabledModCount}/{ALL_TOGGLEABLE_MODIFIERS.length} active)
-            </span>
-            {enabledModCount === 0 && <span className="text-amber-400">Enable at least 1</span>}
-          </div>
-
-          <div className={`grid gap-1.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'}`}>
-            {ALL_TOGGLEABLE_MODIFIERS.map((mod) => {
-              const active = matchOptions.enabledModifiers[mod];
-              const meta = MODIFIER_META[mod];
-              return (
-                <button
-                  key={mod}
-                  type="button"
-                  title={meta.description}
-                  onClick={() => toggleModifierKey(mod)}
-                  className={`px-2 py-1.5 text-[11px] font-medium rounded border transition-colors flex items-center justify-between gap-1.5 cursor-pointer text-left ${
-                    active
-                      ? 'bg-[#1a141c] text-[#f5efe6]'
-                      : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
-                  }`}
-                  style={{
-                    borderColor: active ? `${meta.color}80` : undefined,
-                  }}
-                >
-                  <span className="flex items-center gap-1.5 truncate">
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: active ? meta.color : '#3f3632' }}
-                    />
-                    <span className="truncate">{meta.name}</span>
-                  </span>
-                  <span className="font-mono-num text-[9px] shrink-0">
-                    {active ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Powerups Sub-Modifier Toggles (visible whenever Powerups modifier is toggled ON) */}
-          {matchOptions.enabledModifiers.powerups && (
-            <div className="pt-2 border-t border-[#241c1b] space-y-1.5">
-              <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
-                <span>Powerup Drops ({enabledPowerupCount}/3 active · 20s buffs)</span>
-                {enabledPowerupCount === 0 && (
-                  <span className="text-amber-400">Enable at least 1 powerup</span>
-                )}
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {ALL_POWERUP_KINDS.map((kind) => {
-                  const active = matchOptions.enabledPowerups[kind];
-                  const meta = POWERUP_META[kind];
-                  return (
-                    <button
-                      key={kind}
-                      type="button"
-                      title={meta.description}
-                      onClick={() => togglePowerupKey(kind)}
-                      className={`px-2 py-1.5 text-[11px] font-semibold rounded border transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'bg-[#1b1520] text-[#f5efe6]'
-                          : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
-                      }`}
-                      style={{
-                        borderColor: active ? `${meta.color}88` : undefined,
-                      }}
-                    >
-                      <span className="truncate">{meta.name}</span>
-                      <span
-                        className="font-mono-num text-[9px] shrink-0"
-                        style={{ color: active ? meta.color : undefined }}
-                      >
-                        {active ? 'ON' : 'OFF'}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+      {/* Separate Category: Powerups */}
+      <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#e6dbd0]">Powerups</div>
+            <div className="text-[10px] text-[#8f8278]">
+              Arena pickups spawning away from players · 20s buffs
             </div>
-          )}
+          </div>
+          <button
+            type="button"
+            onClick={() => updateOptions({ powerupsEnabled: !matchOptions.powerupsEnabled })}
+            title="Enable Heal, Gigantism, and Dwarfism pickups independently of map modifiers"
+            className={`px-2.5 py-1 text-[11px] font-semibold font-mono-num rounded border transition-colors cursor-pointer shrink-0 ${
+              matchOptions.powerupsEnabled
+                ? 'bg-teal-600/25 border-teal-400/70 text-teal-200'
+                : 'bg-[#141017] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
+            }`}
+          >
+            {matchOptions.powerupsEnabled ? 'ON' : 'OFF'}
+          </button>
         </div>
-      )}
+
+        {matchOptions.powerupsEnabled && (
+          <div className="pt-1.5 border-t border-[#241c1b] space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
+              <span>Active Pickups ({enabledPowerupCount}/3 enabled)</span>
+              {enabledPowerupCount === 0 && (
+                <span className="text-amber-400">Enable at least 1 powerup</span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {ALL_POWERUP_KINDS.map((kind) => {
+                const active = matchOptions.enabledPowerups[kind];
+                const meta = POWERUP_META[kind];
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    title={meta.description}
+                    onClick={() => togglePowerupKey(kind)}
+                    className={`px-2 py-1.5 text-[11px] font-semibold rounded border transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-[#1b1520] text-[#f5efe6]'
+                        : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
+                    }`}
+                    style={{
+                      borderColor: active ? `${meta.color}88` : undefined,
+                    }}
+                  >
+                    <span className="truncate">{meta.name}</span>
+                    <span
+                      className="font-mono-num text-[9px] shrink-0"
+                      style={{ color: active ? meta.color : undefined }}
+                    >
+                      {active ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Separate Category: Map Modifiers */}
+      <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#e6dbd0]">Map Modifiers</div>
+            <div className="text-[10px] text-[#8f8278]">
+              Random round hazards & terrain twists ({matchOptions.modifierChance}% chance)
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => updateOptions({ modifiersEnabled: !matchOptions.modifiersEnabled })}
+            title="Enable random map modifiers each round"
+            className={`px-2.5 py-1 text-[11px] font-semibold font-mono-num rounded border transition-colors cursor-pointer shrink-0 ${
+              matchOptions.modifiersEnabled
+                ? 'bg-orange-600/25 border-orange-500/70 text-amber-200'
+                : 'bg-[#141017] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
+            }`}
+          >
+            {matchOptions.modifiersEnabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        {matchOptions.modifiersEnabled && (
+          <div className="pt-1.5 border-t border-[#241c1b] space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <label
+                htmlFor={`${idPrefix}-mod-chance`}
+                className="text-[11px] font-medium text-[#b2a69c] whitespace-nowrap"
+              >
+                Trigger Chance
+              </label>
+              <input
+                id={`${idPrefix}-mod-chance`}
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={matchOptions.modifierChance}
+                onChange={(e) => updateOptions({ modifierChance: Number(e.target.value) })}
+                className="flex-1 accent-orange-500 cursor-pointer h-1.5"
+              />
+              <span className="font-mono-num text-xs font-semibold text-amber-300 w-9 text-right">
+                {matchOptions.modifierChance}%
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
+              <span>
+                Map Modifier Pool ({enabledModCount}/{ALL_TOGGLEABLE_MODIFIERS.length} active)
+              </span>
+              {enabledModCount === 0 && <span className="text-amber-400">Enable at least 1</span>}
+            </div>
+
+            <div className={`grid gap-1.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'}`}>
+              {ALL_TOGGLEABLE_MODIFIERS.map((mod) => {
+                const active = matchOptions.enabledModifiers[mod];
+                const meta = MODIFIER_META[mod];
+                return (
+                  <button
+                    key={mod}
+                    type="button"
+                    title={meta.description}
+                    onClick={() => toggleModifierKey(mod)}
+                    className={`px-2 py-1.5 text-[11px] font-medium rounded border transition-colors flex items-center justify-between gap-1.5 cursor-pointer text-left ${
+                      active
+                        ? 'bg-[#1a141c] text-[#f5efe6]'
+                        : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
+                    }`}
+                    style={{
+                      borderColor: active ? `${meta.color}80` : undefined,
+                    }}
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: active ? meta.color : '#3f3632' }}
+                      />
+                      <span className="truncate">{meta.name}</span>
+                    </span>
+                    <span className="font-mono-num text-[9px] shrink-0">
+                      {active ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

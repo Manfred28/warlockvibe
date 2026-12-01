@@ -223,6 +223,7 @@ export default function App() {
       activeModifiers: [...engine.activeModifiers],
       mayhemTriggered: engine.mayhemTriggered,
       isTiebreakerRound: engine.isTiebreakerRound,
+      powerupsEnabled: engine.powerupsEnabled && !engine.isTiebreakerRound,
       skillsEnabled: engine.skillsEnabled,
       underdogMode: engine.underdogMode,
       rebalance1v1: engine.rebalance1v1,
