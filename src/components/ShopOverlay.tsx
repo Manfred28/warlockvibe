@@ -1,7 +1,22 @@
 import React from 'react';
-import { Check, Coins, ArrowRight } from 'lucide-react';
-import { canPlayerAffordAnyUpgrade, getUpgradePrice, UPGRADE_DEFS } from '../game/constants';
-import { GameMode, PlayerState, RoundSummary, UpgradeKey } from '../game/types';
+import { ArrowLeft, ArrowRight, Check, Coins } from 'lucide-react';
+import {
+  canPlayerAffordAnyUpgrade,
+  EXTRA_LIVES_BY_LEVEL,
+  getUpgradePrice,
+  UPGRADE_DEFS,
+} from '../game/constants';
+import {
+  getEffectiveDashCd,
+  getEffectiveFireballCd,
+  getEffectiveFireballRadius,
+  getEffectiveFireballSpeed,
+  getEffectiveMaxHp,
+  getEffectiveShieldCd,
+  getEffectiveShieldDuration,
+} from '../game/rules';
+import { GameMode, PlayerState, RoundSummary, UpgradeKey, UpgradeLevels } from '../game/types';
+import { SacrificeBadges } from './SacrificeControls';
 import { PlayerUpgradesStrip, UpgradeIconBadge } from './UpgradeIcons';
 
 interface ShopOverlayProps {
@@ -11,8 +26,50 @@ interface ShopOverlayProps {
   players: PlayerState[];
   localPlayerId: string;
   targetKills: number;
+  rebalance1v1: boolean;
+  canReturnToLobby: boolean;
   onBuyUpgrade: (key: UpgradeKey) => void;
   onToggleReady: () => void;
+  onReturnToLobby?: () => void;
+}
+
+function formatEffectiveUpgradeLabel(
+  key: UpgradeKey,
+  level: number,
+  player: PlayerState,
+  rebalance1v1: boolean
+): string {
+  const simUpgrades: UpgradeLevels = { ...player.upgrades, [key]: level };
+  switch (key) {
+    case 'fireballSize': {
+      const r = getEffectiveFireballRadius(simUpgrades, player.sacrifices, 'none');
+      return level >= 3 ? `${r}px + Splash` : `${r}px radius`;
+    }
+    case 'fireballSpeed': {
+      const spd = getEffectiveFireballSpeed(simUpgrades, player.sacrifices);
+      return level >= 3 ? `${spd} + Homing` : `${spd} px/s`;
+    }
+    case 'fireballCooldown': {
+      const cd = getEffectiveFireballCd(simUpgrades, player.sacrifices, rebalance1v1, false);
+      return level >= 3 ? `${cd.toFixed(2)}s · 2x Cast` : `${cd.toFixed(2)}s CD`;
+    }
+    case 'dashCooldown': {
+      const cd = getEffectiveDashCd(simUpgrades, player.sacrifices, rebalance1v1, false);
+      return level >= 3 ? `${cd.toFixed(2)}s · Phase` : `${cd.toFixed(2)}s CD`;
+    }
+    case 'shieldCooldown': {
+      const cd = getEffectiveShieldCd(simUpgrades, player.sacrifices, rebalance1v1, false);
+      const dur = getEffectiveShieldDuration(simUpgrades, rebalance1v1);
+      return level >= 3
+        ? `${cd.toFixed(2)}s / ${dur.toFixed(2)}s + Amp`
+        : `${cd.toFixed(2)}s CD / ${dur.toFixed(2)}s`;
+    }
+    case 'extraLife': {
+      const hp = getEffectiveMaxHp(simUpgrades, player.sacrifices);
+      const lives = EXTRA_LIVES_BY_LEVEL[level] ?? 0;
+      return lives > 0 ? `${hp} HP + ${lives} ${lives === 1 ? 'Life' : 'Lives'}` : `${hp} HP`;
+    }
+  }
 }
 
 export const ShopOverlay: React.FC<ShopOverlayProps> = ({
@@ -22,8 +79,11 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
   players,
   localPlayerId,
   targetKills,
+  rebalance1v1,
+  canReturnToLobby,
   onBuyUpgrade,
   onToggleReady,
+  onReturnToLobby,
 }) => {
   const local = players.find((p) => p.id === localPlayerId);
   if (!local) return null;
@@ -63,6 +123,10 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
                 <div className="text-[11px] font-mono-num text-[#a89b90]">
                   +{goldInfo.base}g round
                   {goldInfo.kills > 0 ? ` · +${goldInfo.kills}g kills` : ''}
+                  {goldInfo.bonus > 0 ? (
+                    <span className="text-yellow-300"> · +{goldInfo.bonus}g bounty</span>
+                  ) : null}
+                  {rebalance1v1 ? <span className="text-sky-300"> · 1v1</span> : null}
                 </div>
               )}
             </div>
@@ -115,11 +179,11 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
                   </p>
 
                   <div className="mt-3 pt-2.5 border-t border-[#241c1d] text-[11px] font-mono-num flex items-center justify-between text-[#c8bbb0]">
-                    <span>{upg.levelLabels[level]}</span>
+                    <span>{formatEffectiveUpgradeLabel(upg.key, level, local, rebalance1v1)}</span>
                     {!isMax && (
                       <span className="text-amber-300 flex items-center gap-1">
                         <ArrowRight className="w-3 h-3" />
-                        {upg.levelLabels[level + 1]}
+                        {formatEffectiveUpgradeLabel(upg.key, level + 1, local, rebalance1v1)}
                       </span>
                     )}
                   </div>
@@ -163,6 +227,7 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
                   <div className="flex items-center gap-1.5 font-mono-num">
                     <span className="w-2.5 h-2.5 rounded-[2px] shrink-0" style={{ backgroundColor: p.color }} />
                     <span className="text-[#e6dbd0] font-medium">{p.name}</span>
+                    <SacrificeBadges sacrifices={p.sacrifices} compact />
                     {gameMode === 'lms' ? (
                       <>
                         <span className="text-amber-300 font-bold ml-1">
@@ -181,24 +246,37 @@ export const ShopOverlay: React.FC<ShopOverlayProps> = ({
               ))}
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleReady}
-            className={`px-6 py-2.5 rounded-md text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
-              local.shopReady || localSpentAll
-                ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
-                : 'bg-orange-600 hover:bg-orange-500 text-white'
-            }`}
-          >
-            <Check className="w-4 h-4" />
-            <span>
-              {localSpentAll
-                ? 'Gold Spent · Starting...'
-                : local.shopReady
-                  ? 'Ready for Next Round'
-                  : 'Ready Up'}
-            </span>
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {canReturnToLobby && onReturnToLobby && (
+              <button
+                type="button"
+                onClick={onReturnToLobby}
+                className="px-4 py-2.5 rounded-md text-xs font-semibold bg-[#221a20] hover:bg-[#2d2329] border border-[#3d2e2b] text-[#e6dbd0] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Return to Lobby</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onToggleReady}
+              className={`px-6 py-2.5 rounded-md text-sm font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                local.shopReady || localSpentAll
+                  ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                  : 'bg-orange-600 hover:bg-orange-500 text-white'
+              }`}
+            >
+              <Check className="w-4 h-4" />
+              <span>
+                {localSpentAll
+                  ? 'Gold Spent · Starting...'
+                  : local.shopReady
+                    ? 'Ready for Next Round'
+                    : 'Ready Up'}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

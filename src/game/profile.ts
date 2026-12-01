@@ -1,6 +1,118 @@
+import { normalizeMatchOptions } from './constants';
+import { createDefaultSacrifices, normalizeSacrifices } from './rules';
+import { MatchOptions, PlayerSacrifices } from './types';
+
 const PLAYER_NAME_STORAGE_KEY = 'warlock-caldera-player-name-v1';
+const MODIFIER_PRESETS_STORAGE_KEY = 'warlock-caldera-modifier-presets-v1';
+const PLAYER_SACRIFICES_STORAGE_KEY = 'warlock-caldera-sacrifices-v1';
 export const DEFAULT_PLAYER_NAME = 'Archmage';
 export const MAX_PLAYER_NAME_LENGTH = 16;
+export const MAX_PRESET_NAME_LENGTH = 24;
+
+export interface ModifierPreset {
+  id: string;
+  name: string;
+  options: MatchOptions;
+  updatedAt: number;
+}
+
+export function sanitizePresetName(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().slice(0, MAX_PRESET_NAME_LENGTH);
+}
+
+export function cloneMatchOptions(options: MatchOptions): MatchOptions {
+  return normalizeMatchOptions({
+    ...options,
+    enabledModifiers: { ...options.enabledModifiers },
+    enabledPowerups: { ...options.enabledPowerups },
+  });
+}
+
+export function matchOptionsEqual(a: MatchOptions, b: MatchOptions): boolean {
+  const na = normalizeMatchOptions(a);
+  const nb = normalizeMatchOptions(b);
+  if (
+    na.modifiersEnabled !== nb.modifiersEnabled ||
+    na.modifierChance !== nb.modifierChance ||
+    na.skillsEnabled !== nb.skillsEnabled ||
+    na.underdogMode !== nb.underdogMode ||
+    na.rebalance1v1 !== nb.rebalance1v1
+  ) {
+    return false;
+  }
+  for (const k of Object.keys(na.enabledModifiers) as Array<keyof typeof na.enabledModifiers>) {
+    if (na.enabledModifiers[k] !== nb.enabledModifiers[k]) return false;
+  }
+  for (const k of Object.keys(na.enabledPowerups) as Array<keyof typeof na.enabledPowerups>) {
+    if (na.enabledPowerups[k] !== nb.enabledPowerups[k]) return false;
+  }
+  return true;
+}
+
+export function loadModifierPresets(): ModifierPreset[] {
+  try {
+    const raw = window.localStorage.getItem(MODIFIER_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: ModifierPreset[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const name = sanitizePresetName(String(item.name ?? ''));
+      if (!name) continue;
+      out.push({
+        id:
+          typeof item.id === 'string' && item.id.trim()
+            ? item.id
+            : `preset-${Math.random().toString(36).slice(2, 9)}`,
+        name,
+        options: normalizeMatchOptions(item.options),
+        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveModifierPresets(presets: ModifierPreset[]): void {
+  try {
+    window.localStorage.setItem(MODIFIER_PRESETS_STORAGE_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function createPresetRecord(name: string, options: MatchOptions): ModifierPreset {
+  return {
+    id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name: sanitizePresetName(name) || 'Custom Rules',
+    options: cloneMatchOptions(options),
+    updatedAt: Date.now(),
+  };
+}
+
+export function loadSavedSacrifices(): PlayerSacrifices {
+  try {
+    const raw = window.localStorage.getItem(PLAYER_SACRIFICES_STORAGE_KEY);
+    if (!raw) return createDefaultSacrifices();
+    return normalizeSacrifices(JSON.parse(raw));
+  } catch {
+    return createDefaultSacrifices();
+  }
+}
+
+export function savePlayerSacrifices(sacrifices: PlayerSacrifices): void {
+  try {
+    window.localStorage.setItem(
+      PLAYER_SACRIFICES_STORAGE_KEY,
+      JSON.stringify(normalizeSacrifices(sacrifices))
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function sanitizePlayerName(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, MAX_PLAYER_NAME_LENGTH);

@@ -11,7 +11,12 @@ import {
   Wind,
   Zap,
 } from 'lucide-react';
-import { getSkillDef, MODIFIER_META } from '../game/constants';
+import {
+  getSkillDef,
+  hasBountyForViewer,
+  isPlayerUnderdog,
+  MODIFIER_META,
+} from '../game/constants';
 import {
   GameMode,
   GamePhase,
@@ -20,6 +25,7 @@ import {
   RoundModifier,
   SkillKey,
 } from '../game/types';
+import { SacrificeBadges } from './SacrificeControls';
 import { PlayerUpgradesStrip } from './UpgradeIcons';
 
 export interface HudState {
@@ -31,6 +37,8 @@ export interface HudState {
   mayhemTriggered: boolean;
   isTiebreakerRound: boolean;
   skillsEnabled: boolean;
+  underdogMode: boolean;
+  rebalance1v1: boolean;
   arenaPercent: number;
   felhoundSpeed: number;
   felhoundBaseSpeed: number;
@@ -71,6 +79,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   const hasFelhoundMod = !isFelhound && hud.activeModifiers.includes('felhound_arena');
   const passMode = isFelhound || hasFelhoundMod;
   const localHoldsBall = passMode && hud.ballHolderId === hud.localPlayerId;
+  const underdogActive = hud.underdogMode && !hud.isTiebreakerRound && !isFelhound;
+  const localIsUnderdog = local ? isPlayerUnderdog(local, hud.players, underdogActive) : false;
 
   const sortedPlayers = [...hud.players].sort((a, b) => {
     if (isStandaloneFelhound) {
@@ -124,6 +134,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             {sortedPlayers.map((p) => {
               const isMe = p.id === hud.localPlayerId;
               const holdsBall = passMode && hud.ballHolderId === p.id;
+              const isBounty = hasBountyForViewer(p, local ?? null, hud.players, underdogActive);
               const hasAnyUpgrade =
                 !isFelhound && Object.values(p.upgrades).some((lvl) => lvl > 0);
               return (
@@ -134,22 +145,31 @@ export const GameHud: React.FC<GameHudProps> = ({
                   }`}
                 >
                   <div
-                    className={`flex items-center justify-between gap-2.5 ${
+                    className={`flex items-center justify-between gap-2 ${
                       isLargeRoster ? 'text-[11px]' : 'text-xs'
                     } ${!p.alive ? 'line-through' : ''}`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span
                         className="w-2.5 h-2.5 rounded-[2px] shrink-0"
                         style={{ backgroundColor: p.color }}
                       />
                       <span
-                        className={`truncate max-w-[115px] ${
+                        className={`truncate max-w-[104px] ${
                           isMe ? 'font-bold text-amber-200' : 'font-medium text-[#ebe2d8]'
                         }`}
                       >
                         {p.name}
                       </span>
+                      <SacrificeBadges sacrifices={p.sacrifices} compact />
+                      {isBounty && (
+                        <span
+                          title="Underdog Bounty Target (+1g bonus on kill)"
+                          className="font-mono-num text-[10px] font-bold text-yellow-300 shrink-0"
+                        >
+                          +1g
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 font-mono-num shrink-0">
                       {isFelhound ? (
@@ -243,6 +263,23 @@ export const GameHud: React.FC<GameHudProps> = ({
                       </span>
                     </React.Fragment>
                   ))}
+                </>
+              )}
+              {hud.rebalance1v1 && (
+                <>
+                  <span className="text-[#786b63]">·</span>
+                  <span className="font-mono-num font-bold text-sky-300 tracking-wide">1V1</span>
+                </>
+              )}
+              {localIsUnderdog && (
+                <>
+                  <span className="text-[#786b63]">·</span>
+                  <span
+                    title="You are 2+ kills behind the leader. Marked targets grant +1g bonus."
+                    className="font-mono-num font-bold text-yellow-300 tracking-wide"
+                  >
+                    UNDERDOG (+1g)
+                  </span>
                 </>
               )}
               {hasFelhoundMod && (
@@ -375,6 +412,16 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
               {local.iceBlockTimer > 0 && local.alive && (
                 <span className="text-xs font-bold text-cyan-300">ICE BLOCK</span>
+              )}
+              {local.sizeBuff !== 'none' && local.sizeBuffTimer > 0 && local.alive && (
+                <span
+                  className={`text-xs font-mono-num font-bold ${
+                    local.sizeBuff === 'gigantism' ? 'text-orange-400' : 'text-sky-400'
+                  }`}
+                >
+                  {local.sizeBuff === 'gigantism' ? 'GIANT' : 'DWARF'}{' '}
+                  {Math.ceil(local.sizeBuffTimer)}s
+                </span>
               )}
             </div>
           )}

@@ -25,11 +25,19 @@ export type BaseRoundModifier =
   | 'sudden_death'
   | 'lava_balls'
   | 'felhound_arena'
-  | 'bushes';
+  | 'bushes'
+  | 'powerups';
 
 export type ToggleableModifier = BaseRoundModifier | 'mayhem';
 
 export type RoundModifier = 'none' | ToggleableModifier;
+
+export type PowerupKind = 'heal' | 'gigantism' | 'dwarfism';
+export type SizeBuffKind = 'none' | 'gigantism' | 'dwarfism';
+
+export type SacrificeKey = 'wealth' | 'strength' | 'health';
+export type SacrificeTier = 0 | 1 | 2 | 3;
+export type PlayerSacrifices = Record<SacrificeKey, SacrificeTier>;
 
 export type SkillKey = 'stealth' | 'ice_block' | 'root_orb' | 'blink';
 
@@ -46,7 +54,10 @@ export interface MatchOptions {
   modifiersEnabled: boolean;
   modifierChance: number; // 0..100 (default 15)
   enabledModifiers: Record<ToggleableModifier, boolean>;
+  enabledPowerups: Record<PowerupKind, boolean>;
   skillsEnabled: boolean;
+  underdogMode: boolean;
+  rebalance1v1: boolean;
 }
 
 export type GamePhase =
@@ -92,6 +103,7 @@ export interface PlayerState {
   roundKills: number;
   gold: number;
   upgrades: UpgradeLevels;
+  sacrifices: PlayerSacrifices;
   // Ability cooldowns & states
   fireballCd: number;
   fireballMaxCd: number;
@@ -127,6 +139,10 @@ export interface PlayerState {
   lastDamagedBy: string | null;
   lastDamagedTimer: number;
   deathTime: number;
+  // Powerup size buffs & underdog bounty tracking
+  sizeBuff: SizeBuffKind;
+  sizeBuffTimer: number;
+  roundBountyGold: number;
   // Shop readiness
   shopReady: boolean;
   // Visual trail points
@@ -205,6 +221,16 @@ export interface BushSegment {
   stateTimer: number;
   maxTimer: number;
   burnedBy: string | null;
+}
+
+export interface PowerupPickup {
+  id: number;
+  kind: PowerupKind;
+  x: number;
+  y: number;
+  radius: number;
+  age: number;
+  maxAge: number;
 }
 
 export interface FelhoundEntity {
@@ -291,6 +317,7 @@ export interface LobbyMember {
   slotIndex: number;
   connected: boolean;
   avatarUrl?: string;
+  sacrifices?: PlayerSacrifices;
 }
 
 export interface RoundSummary {
@@ -340,6 +367,8 @@ export interface NetworkSnapshot {
   targetKills: number;
   modifiersEnabled: boolean;
   skillsEnabled: boolean;
+  underdogMode: boolean;
+  rebalance1v1: boolean;
   activeModifiers: RoundModifier[];
   mayhemTriggered: boolean;
   isTiebreakerRound: boolean;
@@ -376,6 +405,7 @@ export interface NetworkSnapshot {
     roundKills: number;
     gold: number;
     upgrades: UpgradeLevels;
+    sacrifices: PlayerSacrifices;
     fireballCd: number;
     fireballMaxCd: number;
     dashCd: number;
@@ -400,6 +430,8 @@ export interface NetworkSnapshot {
     castRecoilTimer: number;
     inLava: boolean;
     shopReady: boolean;
+    sizeBuff: SizeBuffKind;
+    sizeBuffTimer: number;
   }>;
   projectiles: Array<{
     id: number;
@@ -426,6 +458,7 @@ export interface NetworkSnapshot {
   lavaBalls: LavaBallEntity[];
   rootZones: RootZone[];
   bushes: BushSegment[];
+  powerups: PowerupPickup[];
   felhound: FelhoundEntity | null;
   ball: {
     holderId: string | null;

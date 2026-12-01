@@ -1,7 +1,6 @@
 import { BotController } from './ai';
 import { diagnostics } from './diagnostics';
 import {
-  ALL_TOGGLEABLE_MODIFIERS,
   ARENA_INITIAL_RADIUS,
   ARENA_MIN_RADIUS,
   ARENA_SHRINK_DURATION,
@@ -9,7 +8,6 @@ import {
   BALL_RADIUS,
   BALL_THROW_GRACE,
   BALL_THROW_SPEED,
-  BASE_ROUND_MODIFIERS,
   BLINK_MAX_RANGE,
   BUSH_BURN_DPS,
   BUSH_BURN_DURATION,
@@ -17,21 +15,21 @@ import {
   BUSH_REVEAL_ON_CAST,
   canPlayerAffordAnyUpgrade,
   createDefaultEnabledModifiers,
+  createDefaultEnabledPowerups,
   createDefaultMatchOptions,
   createDefaultUpgrades,
-  DASH_CD_BY_LEVEL,
   DASH_DURATION_BY_LEVEL,
   DASH_INVULN_MAX_DURATION,
   DASH_KNOCKBACK_BY_LEVEL,
   DASH_SPEED,
   DEFAULT_MODIFIER_CHANCE,
+  DWARFISM_SPEED_MULT,
   EXTRA_LIFE_REVIVE_HP_RATIO,
   EXTRA_LIVES_BY_LEVEL,
   FELHOUND_ARENA_RADIUS,
   FELHOUND_BASE_SPEED,
   FELHOUND_BASE_SPEED_PER_SEC,
   FELHOUND_CONFUSE_DURATION,
-  FELHOUND_DASH_CD_MULT,
   FELHOUND_FOCUS_ACCEL,
   FELHOUND_FOCUS_RAMP_PER_SEC,
   FELHOUND_ICE_BASE_KB,
@@ -42,15 +40,12 @@ import {
   FELHOUND_PASS_DECAY_RATE,
   FELHOUND_RADIUS,
   FELHOUND_ROOT_SLOW_MULT,
-  FELHOUND_SHIELD_CD_MULT,
   FELHOUND_TURN_RATE,
   FIREBALL_BASE_RADIUS,
   FIREBALL_BASE_SPEED,
-  FIREBALL_CD_BY_LEVEL,
   FIREBALL_DOUBLE_CAST_DELAY,
   FIREBALL_HOMING_TURN_RATE,
   FIREBALL_MAX_AGE,
-  FIREBALL_RADIUS_BY_LEVEL,
   FIREBALL_SPEED_BY_LEVEL,
   FIREBALL_SPLASH_AUTO_RANGE,
   FIREBALL_SPLASH_DMG_RATIO,
@@ -59,7 +54,7 @@ import {
   FIREBALL_SPLASH_MIN_RADIUS,
   FIREBALL_SPLASH_RADIUS_MULT,
   FIXED_DT,
-  getArenaSizeConfig,
+  getPlayerRadiusForBuff,
   getProjectileClashPower,
   getProjectileDamage,
   getProjectileKnockback,
@@ -67,20 +62,14 @@ import {
   getUpgradePrice,
   ICE_BLOCK_DURATION,
   isWarlockCombatMode,
-  KILL_GOLD_REWARD,
   LAST_HIT_CREDIT_WINDOW,
   LAVA_BALL_BOOST_DMG_MULT,
   LAVA_BALL_BOOST_KB_MULT,
   LAVA_BALL_BOOST_SIZE_MULT,
-  LAVA_BALL_CONTACT_DPS,
-  LAVA_BALL_PUSH_FORCE,
   LAVA_DPS,
   LAVA_PATCH_DURATION,
   LAVA_TICK_SOUND_INTERVAL,
-  MAX_HP_BY_LEVEL,
-  METEOR_TELEGRAPH_TIME,
   MODIFIER_META,
-  PLAYER_BASE_HP,
   PLAYER_FRICTION,
   PLAYER_KNOCKBACK_FRICTION,
   PLAYER_MAX_SPEED,
@@ -94,9 +83,6 @@ import {
   ROOT_ORB_SPEED,
   ROOT_ZONE_DURATION,
   ROOT_ZONE_RADIUS,
-  ROUND_BASE_GOLD,
-  SHIELD_CD_BY_LEVEL,
-  SHIELD_DURATION_BY_LEVEL,
   SHIELD_MAX_LV_SIZE_MULT,
   SHIELD_MAX_LV_SPEED_BONUS,
   SHOP_AUTO_START_GRACE,
@@ -107,6 +93,24 @@ import {
   SUDDEN_DEATH_MIN_RADIUS,
   SUDDEN_DEATH_SHRINK_DURATION,
 } from './constants';
+import {
+  generateBushLayout,
+  rollRoundModifiers,
+  stepModularHazardsAndPowerups,
+} from './modifiers';
+import {
+  applyPlayerDerivedStats,
+  computeUnderdogBountyGold,
+  createDefaultSacrifices,
+  getEffectiveArenaSizeConfig,
+  getEffectiveFireballRadius,
+  getEffectiveFireballSpeed,
+  getEffectiveKillGold,
+  getEffectiveMaxHp,
+  getEffectiveRoundBaseGold,
+  getEffectiveSkillCd,
+  normalizeSacrifices,
+} from './rules';
 import {
   BaseRoundModifier,
   BushSegment,
@@ -125,7 +129,10 @@ import {
   Particle,
   PlayerCountOption,
   PlayerInput,
+  PlayerSacrifices,
   PlayerState,
+  PowerupKind,
+  PowerupPickup,
   Projectile,
   RootZone,
   RoundModifier,
@@ -147,7 +154,10 @@ export class WarlockEngine {
   public modifiersEnabled = false;
   public modifierChance = DEFAULT_MODIFIER_CHANCE;
   public enabledModifiers: Record<ToggleableModifier, boolean> = createDefaultEnabledModifiers();
+  public enabledPowerups: Record<PowerupKind, boolean> = createDefaultEnabledPowerups();
   public skillsEnabled = false;
+  public underdogMode = false;
+  public rebalance1v1 = false;
   public activeModifiers: RoundModifier[] = [];
   public mayhemTriggered = false;
   public skillSelectTimer = SKILL_SELECT_DURATION;
@@ -180,6 +190,7 @@ export class WarlockEngine {
   public lavaBalls: LavaBallEntity[] = [];
   public rootZones: RootZone[] = [];
   public bushes: BushSegment[] = [];
+  public powerups: PowerupPickup[] = [];
   public felhound: FelhoundEntity | null = null;
   public ball: HotPotatoBall | null = null;
   public particles: Particle[] = [];
@@ -208,6 +219,7 @@ export class WarlockEngine {
   private nextFeedId = 1;
   private meteorSpawnTimer = 0;
   private lavaBallSpawnTimer = 0;
+  private powerupSpawnTimer = 0;
   private looseBallTimer = 0;
   private pendingSoundCues: SoundCue[] = [];
   private lavaSoundAccum = new Map<string, number>();
@@ -233,6 +245,39 @@ export class WarlockEngine {
     }
   }
 
+  public resetToLobby(): void {
+    this.phase = 'LOBBY';
+    this.isPaused = false;
+    this.roundSummary = null;
+    this.matchWinnerId = null;
+    this.isTiebreakerRound = false;
+    this.tiebreakerContenderIds = [];
+    this.activeModifiers = [];
+    this.mayhemTriggered = false;
+    this.bannerText = '';
+    this.bannerSubtext = '';
+    this.shopAutoStartTimer = -1;
+    this.roundEndHoldTimer = 0;
+    this.countdownTimer = 0;
+    this.projectiles = [];
+    this.meteors = [];
+    this.lavaPatches = [];
+    this.lavaBalls = [];
+    this.rootZones = [];
+    this.bushes = [];
+    this.powerups = [];
+    this.felhound = null;
+    this.ball = null;
+    this.particles = [];
+    this.shockwaves = [];
+    this.floatingTexts = [];
+    this.killFeed = [];
+    this.hostInputQueue = [];
+    this.remoteInputs.clear();
+    this.remoteLatchedActions.clear();
+    this.lavaSoundAccum.clear();
+  }
+
   public initMatch(
     members: LobbyMember[],
     targetKills: number,
@@ -250,7 +295,8 @@ export class WarlockEngine {
           ? 6
           : 4;
     this.maxPlayers = effectiveCap;
-    const sizeCfg = getArenaSizeConfig(effectiveCap);
+    this.rebalance1v1 = Boolean(options.rebalance1v1);
+    const sizeCfg = getEffectiveArenaSizeConfig(effectiveCap, this.rebalance1v1);
     this.arenaInitialRadius = sizeCfg.initialRadius;
     this.arenaMinRadius = sizeCfg.minRadius;
     this.arenaSuddenDeathMinRadius = sizeCfg.suddenDeathMinRadius;
@@ -263,7 +309,12 @@ export class WarlockEngine {
       ...createDefaultEnabledModifiers(),
       ...(options.enabledModifiers ?? {}),
     };
+    this.enabledPowerups = {
+      ...createDefaultEnabledPowerups(),
+      ...(options.enabledPowerups ?? {}),
+    };
     this.skillsEnabled = options.skillsEnabled;
+    this.underdogMode = Boolean(options.underdogMode);
     this.activeModifiers = [];
     this.mayhemTriggered = false;
     this.skillSelectTimer = SKILL_SELECT_DURATION;
@@ -288,6 +339,7 @@ export class WarlockEngine {
     this.lavaBalls = [];
     this.rootZones = [];
     this.bushes = [];
+    this.powerups = [];
     this.felhound = null;
     this.ball = null;
 
@@ -305,6 +357,7 @@ export class WarlockEngine {
     this.players = members.map((m, idx) => {
       const palette = PLAYER_PALETTES[idx % PLAYER_PALETTES.length];
       const avatar = m.avatarUrl ?? this.avatarMap.get(m.id);
+      const sacrifices = m.isBot ? createDefaultSacrifices() : normalizeSacrifices(m.sacrifices);
       const player = this.createPlayer(
         m.id,
         m.name,
@@ -312,15 +365,17 @@ export class WarlockEngine {
         palette.accent,
         m.isBot,
         idx,
-        avatar
+        avatar,
+        sacrifices
       );
+      applyPlayerDerivedStats(player, this.rebalance1v1);
+      player.hp = player.maxHp;
       if (isWarlockCombatMode(gameMode) && this.skillsEnabled && m.isBot) {
         const chosenSkill = botSkillPool[botIdx % botSkillPool.length];
         botIdx++;
-        const def = getSkillDef(chosenSkill);
         player.skill = chosenSkill;
         player.skillLocked = true;
-        player.skillMaxCd = def ? def.cooldown : 12;
+        player.skillMaxCd = getEffectiveSkillCd(chosenSkill, player.sacrifices);
         player.skillCd = 0;
       }
       return player;
@@ -357,7 +412,7 @@ export class WarlockEngine {
 
     player.skill = skill;
     player.skillLocked = true;
-    player.skillMaxCd = def.cooldown;
+    player.skillMaxCd = getEffectiveSkillCd(skill, player.sacrifices);
     player.skillCd = 0;
     this.emitSound('buy');
     return true;
@@ -370,9 +425,12 @@ export class WarlockEngine {
     accentColor: string,
     isBot: boolean,
     slotIndex: number,
-    avatarUrl?: string
+    avatarUrl?: string,
+    sacrifices: PlayerSacrifices = createDefaultSacrifices()
   ): PlayerState {
     const upgrades = createDefaultUpgrades();
+    const normSacrifices = normalizeSacrifices(sacrifices);
+    const maxHp = getEffectiveMaxHp(upgrades, normSacrifices);
     return {
       id,
       name,
@@ -386,8 +444,8 @@ export class WarlockEngine {
       vy: 0,
       aimAngle: 0,
       radius: PLAYER_RADIUS,
-      hp: PLAYER_BASE_HP,
-      maxHp: PLAYER_BASE_HP,
+      hp: maxHp,
+      maxHp,
       alive: true,
       livesRemaining: 0,
       maxLives: 0,
@@ -396,19 +454,20 @@ export class WarlockEngine {
       roundKills: 0,
       gold: 0,
       upgrades,
+      sacrifices: normSacrifices,
       fireballCd: 0,
-      fireballMaxCd: FIREBALL_CD_BY_LEVEL[0],
+      fireballMaxCd: 0.72,
       dashCd: 0,
-      dashMaxCd: DASH_CD_BY_LEVEL[0],
+      dashMaxCd: 3.1,
       dashTimer: 0,
       dashInvulnTimer: 0,
       dashDirX: 1,
       dashDirY: 0,
       doubleCastTimer: 0,
       shieldCd: 0,
-      shieldMaxCd: SHIELD_CD_BY_LEVEL[0],
+      shieldMaxCd: 5.5,
       shieldTimer: 0,
-      shieldMaxDuration: SHIELD_DURATION_BY_LEVEL[0],
+      shieldMaxDuration: 0.9,
       skill: null,
       skillLocked: false,
       skillCd: 0,
@@ -427,6 +486,9 @@ export class WarlockEngine {
       lastDamagedBy: null,
       lastDamagedTimer: 0,
       deathTime: -1,
+      sizeBuff: 'none',
+      sizeBuffTimer: 0,
+      roundBountyGold: 0,
       shopReady: false,
       afterimages: [],
     };
@@ -451,45 +513,7 @@ export class WarlockEngine {
   }
 
   private spawnBushes(): void {
-    this.bushes = [];
-    const scale = this.arenaInitialRadius / ARENA_INITIAL_RADIUS;
-    // Outer edge: 2 large vertical rectangular hedges (left & right), seamlessly segmented so players traverse invisibly
-    const verticalYs = [-106, 0, 106].map((v) => Math.round(v * scale));
-    const vertHeight = Math.round(106 * scale);
-    for (const bx of [-300, 300].map((v) => Math.round(v * scale))) {
-      for (const by of verticalYs) {
-        this.bushes.push({
-          id: this.nextHazardId++,
-          x: bx,
-          y: by,
-          width: 78,
-          height: vertHeight,
-          state: 'intact',
-          stateTimer: 0,
-          maxTimer: 0,
-          burnedBy: null,
-        });
-      }
-    }
-
-    // Inner edge: 2 large horizontal rectangular hedges (top & bottom), wide enough to easily conceal & traverse
-    const horizontalXs = [-104, 0, 104].map((v) => Math.round(v * scale));
-    const horizWidth = Math.round(104 * scale);
-    for (const by of [-158, 158].map((v) => Math.round(v * scale))) {
-      for (const bx of horizontalXs) {
-        this.bushes.push({
-          id: this.nextHazardId++,
-          x: bx,
-          y: by,
-          width: horizWidth,
-          height: 78,
-          state: 'intact',
-          stateTimer: 0,
-          maxTimer: 0,
-          burnedBy: null,
-        });
-      }
-    }
+    this.bushes = generateBushLayout(this.arenaInitialRadius, () => this.nextHazardId++);
   }
 
   public startRound(roundNum: number): void {
@@ -511,6 +535,7 @@ export class WarlockEngine {
     this.lavaBalls = [];
     this.rootZones = [];
     this.bushes = [];
+    this.powerups = [];
     this.felhound = null;
     this.ball = null;
     this.shockwaves = [];
@@ -518,30 +543,18 @@ export class WarlockEngine {
     this.lavaSoundAccum.clear();
 
     // Roll configurable chance for a random Round Modifier (including Mayhem = 2 at once!)
-    this.activeModifiers = [];
-    this.mayhemTriggered = false;
-    const enabledPool = ALL_TOGGLEABLE_MODIFIERS.filter((m) => this.enabledModifiers[m]);
-    if (
-      this.modifiersEnabled &&
-      enabledPool.length > 0 &&
-      Math.random() * 100 < this.modifierChance
-    ) {
-      const picked = enabledPool[Math.floor(Math.random() * enabledPool.length)];
-      if (picked === 'mayhem') {
-        this.mayhemTriggered = true;
-        let basePool = BASE_ROUND_MODIFIERS.filter((m) => this.enabledModifiers[m]);
-        if (basePool.length < 2) {
-          basePool = [...BASE_ROUND_MODIFIERS];
-        }
-        const shuffled = [...basePool].sort(() => Math.random() - 0.5);
-        this.activeModifiers = [shuffled[0], shuffled[1]];
-      } else {
-        this.activeModifiers = [picked];
-      }
-    }
+    const rolled = rollRoundModifiers({
+      modifiersEnabled: this.modifiersEnabled,
+      modifierChance: this.modifierChance,
+      enabledModifiers: this.enabledModifiers,
+      enabledPowerups: this.enabledPowerups,
+    });
+    this.activeModifiers = rolled.activeModifiers;
+    this.mayhemTriggered = rolled.mayhemTriggered;
 
     this.meteorSpawnTimer = 1.1;
     this.lavaBallSpawnTimer = 0.8;
+    this.powerupSpawnTimer = 1.8;
 
     if (this.mayhemTriggered && this.activeModifiers.length >= 2) {
       const m1 = MODIFIER_META[this.activeModifiers[0]];
@@ -571,24 +584,21 @@ export class WarlockEngine {
       p.vx = 0;
       p.vy = 0;
       p.aimAngle = Math.atan2(-p.y, -p.x);
-      p.maxHp = MAX_HP_BY_LEVEL[p.upgrades.extraLife];
+      p.radius = PLAYER_RADIUS;
+      p.sizeBuff = 'none';
+      p.sizeBuffTimer = 0;
+      p.roundBountyGold = 0;
+      applyPlayerDerivedStats(p, this.rebalance1v1, { isFelhoundMod });
       p.hp = p.maxHp;
       p.alive = true;
       p.maxLives = EXTRA_LIVES_BY_LEVEL[p.upgrades.extraLife];
       p.livesRemaining = p.maxLives;
       p.roundKills = 0;
-      const hasteRatio = FIREBALL_CD_BY_LEVEL[p.upgrades.fireballCooldown] / FIREBALL_CD_BY_LEVEL[0];
-      p.fireballMaxCd = isFelhoundMod
-        ? Math.round(BALL_PASS_COOLDOWN * hasteRatio * 100) / 100
-        : FIREBALL_CD_BY_LEVEL[p.upgrades.fireballCooldown];
       p.fireballCd = 0.25;
-      p.dashMaxCd = DASH_CD_BY_LEVEL[p.upgrades.dashCooldown];
       p.dashCd = 0;
       p.dashTimer = 0;
       p.dashInvulnTimer = 0;
       p.doubleCastTimer = 0;
-      p.shieldMaxCd = SHIELD_CD_BY_LEVEL[p.upgrades.shieldCooldown];
-      p.shieldMaxDuration = SHIELD_DURATION_BY_LEVEL[p.upgrades.shieldCooldown];
       p.shieldCd = 0;
       p.shieldTimer = 0;
       p.skillCd = 0;
@@ -674,6 +684,7 @@ export class WarlockEngine {
     this.lavaBalls = [];
     this.rootZones = [];
     this.bushes = [];
+    this.powerups = [];
     this.felhound = null;
     this.ball = null;
     this.shockwaves = [];
@@ -685,7 +696,7 @@ export class WarlockEngine {
     this.mayhemTriggered = false;
 
     this.bannerText = 'SUDDEN DEATH!';
-    this.bannerSubtext = 'Tiebreaker · Only tied leaders compete · Lava closes to 30%';
+    this.bannerSubtext = 'Tiebreaker · Only tied leaders compete · Rapid lava close-in';
     this.emitSound('felhoundStart');
 
     const contenderSet = new Set(contenderIds);
@@ -696,6 +707,10 @@ export class WarlockEngine {
     for (const p of this.players) {
       p.vx = 0;
       p.vy = 0;
+      p.radius = PLAYER_RADIUS;
+      p.sizeBuff = 'none';
+      p.sizeBuffTimer = 0;
+      p.roundBountyGold = 0;
       p.roundKills = 0;
       p.dashCd = 0;
       p.dashTimer = 0;
@@ -725,16 +740,12 @@ export class WarlockEngine {
         p.x = Math.cos(angle) * spawnDist;
         p.y = Math.sin(angle) * spawnDist;
         p.aimAngle = Math.atan2(-p.y, -p.x);
-        p.maxHp = MAX_HP_BY_LEVEL[p.upgrades.extraLife];
+        applyPlayerDerivedStats(p, this.rebalance1v1);
         p.hp = p.maxHp;
         p.alive = true;
         p.maxLives = EXTRA_LIVES_BY_LEVEL[p.upgrades.extraLife];
         p.livesRemaining = p.maxLives;
-        p.fireballMaxCd = FIREBALL_CD_BY_LEVEL[p.upgrades.fireballCooldown];
         p.fireballCd = 0.25;
-        p.dashMaxCd = DASH_CD_BY_LEVEL[p.upgrades.dashCooldown];
-        p.shieldMaxCd = SHIELD_CD_BY_LEVEL[p.upgrades.shieldCooldown];
-        p.shieldMaxDuration = SHIELD_DURATION_BY_LEVEL[p.upgrades.shieldCooldown];
         p.invulnTimer = 0.6;
       } else {
         p.alive = false;
@@ -783,6 +794,7 @@ export class WarlockEngine {
     this.lavaBalls = [];
     this.rootZones = [];
     this.bushes = [];
+    this.powerups = [];
     this.shockwaves = [];
     this.emitSound('felhoundStart');
 
@@ -799,6 +811,11 @@ export class WarlockEngine {
     for (const p of this.players) {
       const participating = activeIds.has(p.id);
       p.alive = participating;
+      p.radius = PLAYER_RADIUS;
+      p.sizeBuff = 'none';
+      p.sizeBuffTimer = 0;
+      p.roundBountyGold = 0;
+      applyPlayerDerivedStats(p, this.rebalance1v1, { isFelhoundPhase: true });
       p.hp = p.maxHp;
       p.inLava = false;
       p.inBush = false;
@@ -807,20 +824,16 @@ export class WarlockEngine {
       p.vx = 0;
       p.vy = 0;
       p.dashCd = 0;
-      p.dashMaxCd = Math.round(DASH_CD_BY_LEVEL[p.upgrades.dashCooldown] * FELHOUND_DASH_CD_MULT * 100) / 100;
       p.dashTimer = 0;
       p.dashInvulnTimer = 0;
       p.doubleCastTimer = 0;
       p.shieldCd = 0;
-      p.shieldMaxCd = Math.round(SHIELD_CD_BY_LEVEL[p.upgrades.shieldCooldown] * FELHOUND_SHIELD_CD_MULT * 100) / 100;
-      p.shieldMaxDuration = SHIELD_DURATION_BY_LEVEL[p.upgrades.shieldCooldown];
       p.shieldTimer = 0;
       p.skillCd = 0;
       p.stealthTimer = 0;
       p.iceBlockTimer = 0;
       p.rootedTimer = 0;
       p.fireballCd = BALL_PASS_COOLDOWN;
-      p.fireballMaxCd = BALL_PASS_COOLDOWN;
       p.invulnTimer = 0;
       p.hitFlashTimer = 0;
       p.afterimages = [];
@@ -906,11 +919,7 @@ export class WarlockEngine {
 
     player.gold -= price;
     player.upgrades[key] = currentLevel + 1;
-    player.fireballMaxCd = FIREBALL_CD_BY_LEVEL[player.upgrades.fireballCooldown];
-    player.dashMaxCd = DASH_CD_BY_LEVEL[player.upgrades.dashCooldown];
-    player.shieldMaxCd = SHIELD_CD_BY_LEVEL[player.upgrades.shieldCooldown];
-    player.shieldMaxDuration = SHIELD_DURATION_BY_LEVEL[player.upgrades.shieldCooldown];
-    player.maxHp = MAX_HP_BY_LEVEL[player.upgrades.extraLife];
+    applyPlayerDerivedStats(player, this.rebalance1v1);
     player.maxLives = EXTRA_LIVES_BY_LEVEL[player.upgrades.extraLife];
     this.emitSound('buy');
     return true;
@@ -1593,179 +1602,36 @@ export class WarlockEngine {
   }
 
   private stepModifiers(dt: number): void {
-    // 1. Decay any active Lava Patches (left behind by Meteor Shower)
-    for (let i = this.lavaPatches.length - 1; i >= 0; i--) {
-      const patch = this.lavaPatches[i];
-      patch.life -= dt;
-      if (patch.life <= 0) {
-        this.lavaPatches.splice(i, 1);
-        continue;
-      }
-      if (this.tick % 5 === 0) {
-        const a = Math.random() * Math.PI * 2;
-        const r = Math.random() * patch.radius * 0.85;
-        this.particles.push({
-          x: patch.x + Math.cos(a) * r,
-          y: patch.y + Math.sin(a) * r,
-          vx: (Math.random() - 0.5) * 24,
-          vy: -30 - Math.random() * 45,
-          radius: 2 + Math.random() * 2.5,
-          color: Math.random() < 0.5 ? '#fb923c' : '#fde047',
-          alpha: 0.85,
-          life: 0.32,
-          maxLife: 0.32,
-        });
-      }
-    }
-
-    // 2. Meteor Shower modifier
-    if (this.hasModifier('meteor_shower')) {
-      this.meteorSpawnTimer -= dt;
-      if (this.meteorSpawnTimer <= 0 && this.meteors.length < 4) {
-        this.meteorSpawnTimer = 1.65 + Math.random() * 0.9;
-        const alive = this.players.filter((p) => p.alive);
-        let mx = 0;
-        let my = 0;
-        if (alive.length > 0 && Math.random() < 0.4) {
-          const target = alive[Math.floor(Math.random() * alive.length)];
-          const jitterA = Math.random() * Math.PI * 2;
-          const jitterR = Math.random() * 75;
-          mx = target.x + Math.cos(jitterA) * jitterR;
-          my = target.y + Math.sin(jitterA) * jitterR;
-          const d = Math.hypot(mx, my);
-          const clampR = Math.max(40, this.arenaRadius * 0.92);
-          if (d > clampR) {
-            mx = (mx / d) * clampR;
-            my = (my / d) * clampR;
-          }
-        } else {
-          const a = Math.random() * Math.PI * 2;
-          const r = Math.sqrt(Math.random()) * Math.max(50, this.arenaRadius * 0.9);
-          mx = Math.cos(a) * r;
-          my = Math.sin(a) * r;
-        }
-        const radius = 30 + Math.random() * 24; // Small-moderate size with variance (30..54px)
-        this.meteors.push({
-          id: this.nextHazardId++,
-          x: mx,
-          y: my,
-          radius,
-          timer: METEOR_TELEGRAPH_TIME,
-          maxTimer: METEOR_TELEGRAPH_TIME,
-        });
-      }
-    }
-
-    for (let i = this.meteors.length - 1; i >= 0; i--) {
-      const m = this.meteors[i];
-      m.timer -= dt;
-      if (m.timer <= 0) {
-        this.detonateMeteor(m);
-        this.meteors.splice(i, 1);
-      }
-    }
-
-    // 3. Lava Balls modifier
-    if (this.hasModifier('lava_balls')) {
-      this.lavaBallSpawnTimer -= dt;
-      if (this.lavaBallSpawnTimer <= 0 && this.lavaBalls.length < 4) {
-        this.lavaBallSpawnTimer = 2.35 + Math.random() * 1.1;
-        const entryAngle = Math.random() * Math.PI * 2;
-        const spawnR = this.arenaMaxRadius + 85;
-        const sx = Math.cos(entryAngle) * spawnR;
-        const sy = Math.sin(entryAngle) * spawnR;
-
-        // Aim through a random point inside the safe arena so balls cross the fight
-        const chordAngle = Math.random() * Math.PI * 2;
-        const chordDist = Math.random() * Math.max(40, this.arenaRadius * 0.68);
-        const tx = Math.cos(chordAngle) * chordDist;
-        const ty = Math.sin(chordAngle) * chordDist;
-        const dirAngle = Math.atan2(ty - sy, tx - sx);
-        const speed = 185 + Math.random() * 70;
-        const radius = 26 + Math.random() * 10;
-
-        this.lavaBalls.push({
-          id: this.nextHazardId++,
-          x: sx,
-          y: sy,
-          vx: Math.cos(dirAngle) * speed,
-          vy: Math.sin(dirAngle) * speed,
-          radius,
-          age: 0,
-          maxAge: 9.0,
-        });
-      }
-    }
-
-    for (let i = this.lavaBalls.length - 1; i >= 0; i--) {
-      const lb = this.lavaBalls[i];
-      lb.age += dt;
-      lb.x += lb.vx * dt;
-      lb.y += lb.vy * dt;
-
-      if (this.tick % 2 === 0) {
-        this.particles.push({
-          x: lb.x + (Math.random() - 0.5) * lb.radius * 1.2,
-          y: lb.y + (Math.random() - 0.5) * lb.radius * 1.2,
-          vx: -lb.vx * 0.25 + (Math.random() - 0.5) * 45,
-          vy: -lb.vy * 0.25 + (Math.random() - 0.5) * 45,
-          radius: 3 + Math.random() * 3.2,
-          color: Math.random() < 0.45 ? '#fde047' : '#f97316',
-          alpha: 0.9,
-          life: 0.34,
-          maxLife: 0.34,
-        });
-      }
-
-      // Constant damage & push along path when colliding with players
-      const lbSpd = Math.hypot(lb.vx, lb.vy) || 1;
-      const lbDirX = lb.vx / lbSpd;
-      const lbDirY = lb.vy / lbSpd;
-
-      for (const p of this.players) {
-        if (!p.alive || p.invulnTimer > 0 || p.dashInvulnTimer > 0 || p.iceBlockTimer > 0) continue;
-        const dx = p.x - lb.x;
-        const dy = p.y - lb.y;
-        const dist = Math.hypot(dx, dy);
-        const hitDist = lb.radius + p.radius;
-        if (dist <= hitDist) {
-          const nx = dist > 0.01 ? dx / dist : lbDirX;
-          const ny = dist > 0.01 ? dy / dist : lbDirY;
-
-          // Deal constant contact damage
-          p.hp -= LAVA_BALL_CONTACT_DPS * dt;
-          p.hitFlashTimer = Math.max(p.hitFlashTimer, 0.08);
-          p.dashTimer = 0;
-
-          // Push player along the lava ball's travel direction + slight radial shove
-          p.vx += (lbDirX * 0.72 + nx * 0.28) * LAVA_BALL_PUSH_FORCE * dt;
-          p.vy += (lbDirY * 0.72 + ny * 0.28) * LAVA_BALL_PUSH_FORCE * dt;
-
-          // Prevent tunneling through the core of the lava ball
-          const overlap = hitDist - dist;
-          if (overlap > 0) {
-            p.x += (nx * 0.65 + lbDirX * 0.35) * overlap * 0.45;
-            p.y += (ny * 0.65 + lbDirY * 0.35) * overlap * 0.45;
-          }
-
-          const accum = (this.lavaSoundAccum.get(p.id) ?? 0) + dt;
-          if (accum >= LAVA_TICK_SOUND_INTERVAL) {
-            this.lavaSoundAccum.set(p.id, 0);
-            this.emitSound('lavaTick');
-          } else {
-            this.lavaSoundAccum.set(p.id, accum);
-          }
-
-          if (p.hp <= 0) {
-            this.handlePlayerDeath(p, p.lastDamagedBy, true);
-          }
-        }
-      }
-
-      if (lb.age >= lb.maxAge || Math.hypot(lb.x, lb.y) > this.arenaMaxRadius + 260) {
-        this.lavaBalls.splice(i, 1);
-      }
-    }
+    const timers = stepModularHazardsAndPowerups({
+      tick: this.tick,
+      dt,
+      arenaRadius: this.arenaRadius,
+      arenaMaxRadius: this.arenaMaxRadius,
+      players: this.players,
+      meteors: this.meteors,
+      lavaPatches: this.lavaPatches,
+      lavaBalls: this.lavaBalls,
+      powerups: this.powerups,
+      particles: this.particles,
+      shockwaves: this.shockwaves,
+      enabledPowerups: this.enabledPowerups,
+      lavaSoundAccum: this.lavaSoundAccum,
+      meteorSpawnTimer: this.meteorSpawnTimer,
+      lavaBallSpawnTimer: this.lavaBallSpawnTimer,
+      powerupSpawnTimer: this.powerupSpawnTimer,
+      hasModifier: (mod) => this.hasModifier(mod),
+      nextHazardId: () => this.nextHazardId++,
+      detonateMeteor: (m) => this.detonateMeteor(m),
+      handlePlayerDeath: (v, k, byLava) => this.handlePlayerDeath(v, k, byLava),
+      emitSound: (cue) => this.emitSound(cue),
+      spawnBurst: (x, y, count, color, speed, radius) =>
+        this.spawnBurst(x, y, count, color, speed, radius),
+      spawnFloatingText: (x, y, text, color, scale) =>
+        this.spawnFloatingText(x, y, text, color, scale),
+    });
+    this.meteorSpawnTimer = timers.meteorSpawnTimer;
+    this.lavaBallSpawnTimer = timers.lavaBallSpawnTimer;
+    this.powerupSpawnTimer = timers.powerupSpawnTimer;
   }
 
   private detonateMeteor(m: MeteorStrike): void {
@@ -2020,6 +1886,15 @@ export class WarlockEngine {
     p.castRecoilTimer = Math.max(0, p.castRecoilTimer - dt);
     p.bushRevealTimer = Math.max(0, p.bushRevealTimer - dt);
 
+    if (p.sizeBuffTimer > 0) {
+      p.sizeBuffTimer = Math.max(0, p.sizeBuffTimer - dt);
+      if (p.sizeBuffTimer === 0) {
+        p.sizeBuff = 'none';
+        p.radius = PLAYER_RADIUS;
+        this.spawnFloatingText(p.x, p.y - 26, 'SIZE RESET', '#cbd5e1', 0.9);
+      }
+    }
+
     if (p.lastDamagedTimer > 0) {
       p.lastDamagedTimer = Math.max(0, p.lastDamagedTimer - dt);
       if (p.lastDamagedTimer === 0) {
@@ -2159,8 +2034,10 @@ export class WarlockEngine {
         my /= mLen;
       }
 
+      const maxMoveSpeed =
+        p.sizeBuff === 'dwarfism' ? PLAYER_MAX_SPEED * DWARFISM_SPEED_MULT : PLAYER_MAX_SPEED;
       const speed = Math.hypot(p.vx, p.vy);
-      const isKnockedBack = speed > PLAYER_MAX_SPEED + 40;
+      const isKnockedBack = speed > maxMoveSpeed + 40;
       const accelScale = isKnockedBack ? 0.28 : 1.0;
       p.vx += mx * PLAYER_MOVE_ACCEL * accelScale * dt;
       p.vy += my * PLAYER_MOVE_ACCEL * accelScale * dt;
@@ -2171,8 +2048,8 @@ export class WarlockEngine {
       p.vy *= dampFactor;
 
       const newSpeed = Math.hypot(p.vx, p.vy);
-      if (!isKnockedBack && newSpeed > PLAYER_MAX_SPEED) {
-        const s = PLAYER_MAX_SPEED / newSpeed;
+      if (!isKnockedBack && newSpeed > maxMoveSpeed) {
+        const s = maxMoveSpeed / newSpeed;
         p.vx *= s;
         p.vy *= s;
       }
@@ -2264,8 +2141,8 @@ export class WarlockEngine {
       p.bushRevealTimer = Math.max(p.bushRevealTimer, BUSH_REVEAL_ON_CAST);
     }
 
-    const radius = FIREBALL_RADIUS_BY_LEVEL[p.upgrades.fireballSize];
-    const speed = FIREBALL_SPEED_BY_LEVEL[p.upgrades.fireballSpeed];
+    const radius = getEffectiveFireballRadius(p.upgrades, p.sacrifices, p.sizeBuff);
+    const speed = getEffectiveFireballSpeed(p.upgrades, p.sacrifices);
     const dirX = Math.cos(p.aimAngle);
     const dirY = Math.sin(p.aimAngle);
 
@@ -2804,6 +2681,9 @@ export class WarlockEngine {
     victim.stealthTimer = 0;
     victim.iceBlockTimer = 0;
     victim.rootedTimer = 0;
+    victim.sizeBuff = 'none';
+    victim.sizeBuffTimer = 0;
+    victim.radius = PLAYER_RADIUS;
 
     if (victim.livesRemaining > 0) {
       victim.livesRemaining -= 1;
@@ -2856,18 +2736,49 @@ export class WarlockEngine {
       : null;
 
     if (killer) {
+      // Evaluate Underdog Bounty BEFORE incrementing killer.kills!
+      const bountyGold = computeUnderdogBountyGold(
+        killer,
+        victim,
+        this.players,
+        this.underdogMode,
+        this.isTiebreakerRound
+      );
+      const killGold = getEffectiveKillGold(killer.sacrifices, this.rebalance1v1);
+
       killer.kills += 1;
       killer.roundKills += 1;
-      killer.gold += KILL_GOLD_REWARD;
-      this.spawnFloatingText(
-        killer.x,
-        killer.y - 32,
-        this.gameMode === 'lms' ? '+1g KILL' : '+1 KILL · +1g',
-        '#fde047',
-        1.15
-      );
-      const verb = byLava ? 'cast into lava' : 'incinerated';
-      this.pushKillFeed(`${killer.name} ${verb} ${victim.name}`, killer.color);
+      killer.gold += killGold + bountyGold;
+
+      if (bountyGold > 0) {
+        killer.roundBountyGold += bountyGold;
+        this.emitSound('goldenOrb');
+        this.spawnBurst(killer.x, killer.y, 16, '#facc15', 180, 3.6);
+        const totalGold = killGold + bountyGold;
+        this.spawnFloatingText(
+          killer.x,
+          killer.y - 34,
+          this.gameMode === 'lms' ? `+${totalGold}g BOUNTY!` : `+1 KILL · +${totalGold}g BOUNTY!`,
+          '#facc15',
+          1.25
+        );
+        this.pushKillFeed(
+          `${killer.name} claimed +${bountyGold}g bounty on ${victim.name}!`,
+          '#facc15'
+        );
+      } else {
+        const killLabel =
+          this.gameMode === 'lms'
+            ? killGold > 0
+              ? `+${killGold}g KILL`
+              : 'ELIMINATION'
+            : killGold > 0
+              ? `+1 KILL · +${killGold}g`
+              : '+1 KILL';
+        this.spawnFloatingText(killer.x, killer.y - 32, killLabel, '#fde047', 1.15);
+        const verb = byLava ? 'cast into lava' : 'incinerated';
+        this.pushKillFeed(`${killer.name} ${verb} ${victim.name}`, killer.color);
+      }
     } else if (this.gameMode === 'lms') {
       this.spawnFloatingText(victim.x, victim.y - 34, 'ELIMINATED', '#f87171', 1.2);
       this.pushKillFeed(`${victim.name} fell into lava`, '#f87171');
@@ -2931,10 +2842,26 @@ export class WarlockEngine {
       victim.deathTime = this.roundTimer;
 
       if (!this.isTiebreakerRound) {
+        const bountyGold = computeUnderdogBountyGold(
+          killer,
+          victim,
+          this.players,
+          this.underdogMode,
+          false
+        );
+        const killGold = getEffectiveKillGold(killer.sacrifices, this.rebalance1v1);
         killer.kills += 1;
         killer.roundKills += 1;
-        killer.gold += KILL_GOLD_REWARD;
-        this.pushKillFeed(`${killer.name} finished ${victim.name}`, killer.color);
+        killer.gold += killGold + bountyGold;
+        if (bountyGold > 0) {
+          killer.roundBountyGold += bountyGold;
+          this.pushKillFeed(
+            `${killer.name} claimed +${bountyGold}g bounty on ${victim.name}`,
+            '#facc15'
+          );
+        } else {
+          this.pushKillFeed(`${killer.name} finished ${victim.name}`, killer.color);
+        }
       }
     }
 
@@ -3568,11 +3495,13 @@ export class WarlockEngine {
 
     const goldAwarded: Record<string, { base: number; kills: number; bonus: number }> = {};
     for (const p of this.players) {
-      p.gold += ROUND_BASE_GOLD;
+      const baseGold = getEffectiveRoundBaseGold(p.sacrifices);
+      const killGoldPerKill = getEffectiveKillGold(p.sacrifices, this.rebalance1v1);
+      p.gold += baseGold;
       goldAwarded[p.id] = {
-        base: ROUND_BASE_GOLD,
-        kills: p.roundKills * KILL_GOLD_REWARD,
-        bonus: 0,
+        base: baseGold,
+        kills: p.roundKills * killGoldPerKill,
+        bonus: p.roundBountyGold,
       };
     }
 
@@ -3814,7 +3743,8 @@ export class WarlockEngine {
         this.lavaPatches,
         this.lavaBalls,
         this.bushes,
-        this.hasModifier('felhound_arena')
+        this.hasModifier('felhound_arena'),
+        this.powerups
       );
     }
     const base = this.remoteInputs.get(p.id) ?? {
@@ -3872,6 +3802,13 @@ export class WarlockEngine {
       p.invulnTimer = Math.max(0, p.invulnTimer - stepDt);
       p.hitFlashTimer = Math.max(0, p.hitFlashTimer - stepDt);
       p.castRecoilTimer = Math.max(0, p.castRecoilTimer - stepDt);
+      if (p.sizeBuffTimer > 0) {
+        p.sizeBuffTimer = Math.max(0, p.sizeBuffTimer - stepDt);
+        if (p.sizeBuffTimer === 0) {
+          p.sizeBuff = 'none';
+          p.radius = PLAYER_RADIUS;
+        }
+      }
       for (let i = p.afterimages.length - 1; i >= 0; i--) {
         p.afterimages[i].alpha -= stepDt * 2.8;
         if (p.afterimages[i].alpha <= 0) p.afterimages.splice(i, 1);
@@ -3891,6 +3828,10 @@ export class WarlockEngine {
 
     for (const m of this.meteors) {
       m.timer = Math.max(0, m.timer - stepDt);
+    }
+
+    for (const pu of this.powerups) {
+      pu.age += stepDt;
     }
 
     if (this.felhound) {
@@ -3914,10 +3855,11 @@ export class WarlockEngine {
   }
 
   private spawnBurst(x: number, y: number, count: number, color: string, speed: number, radius: number): void {
-    for (let i = 0; i < count; i++) {
-      if (this.particles.length > 260) {
-        this.particles.shift();
-      }
+    const maxParticles = this.players.length > 4 ? 170 : 240;
+    const budget = maxParticles - this.particles.length;
+    if (budget <= 0) return;
+    const n = Math.min(count, budget);
+    for (let i = 0; i < n; i++) {
       const angle = Math.random() * Math.PI * 2;
       const spd = speed * (0.35 + Math.random() * 0.85);
       const maxLife = 0.22 + Math.random() * 0.28;
@@ -4015,6 +3957,8 @@ export class WarlockEngine {
       targetKills: this.targetKills,
       modifiersEnabled: this.modifiersEnabled,
       skillsEnabled: this.skillsEnabled,
+      underdogMode: this.underdogMode,
+      rebalance1v1: this.rebalance1v1,
       activeModifiers: [...this.activeModifiers],
       mayhemTriggered: this.mayhemTriggered,
       isTiebreakerRound: this.isTiebreakerRound,
@@ -4052,6 +3996,7 @@ export class WarlockEngine {
         roundKills: p.roundKills,
         gold: p.gold,
         upgrades: { ...p.upgrades },
+        sacrifices: { ...p.sacrifices },
         fireballCd: Math.round(p.fireballCd * 100) / 100,
         fireballMaxCd: p.fireballMaxCd,
         dashCd: Math.round(p.dashCd * 100) / 100,
@@ -4076,6 +4021,8 @@ export class WarlockEngine {
         castRecoilTimer: Math.round(p.castRecoilTimer * 100) / 100,
         inLava: p.inLava,
         shopReady: p.shopReady,
+        sizeBuff: p.sizeBuff,
+        sizeBuffTimer: Math.round(p.sizeBuffTimer * 10) / 10,
       })),
       projectiles: this.projectiles.map((pr) => ({
         id: pr.id,
@@ -4129,6 +4076,12 @@ export class WarlockEngine {
         ...b,
         stateTimer: Math.round(b.stateTimer * 10) / 10,
       })),
+      powerups: this.powerups.map((pu) => ({
+        ...pu,
+        x: Math.round(pu.x * 10) / 10,
+        y: Math.round(pu.y * 10) / 10,
+        age: Math.round(pu.age * 10) / 10,
+      })),
       felhound: this.felhound
         ? {
             ...this.felhound,
@@ -4175,6 +4128,8 @@ export class WarlockEngine {
     this.targetKills = snap.targetKills;
     this.modifiersEnabled = snap.modifiersEnabled ?? false;
     this.skillsEnabled = snap.skillsEnabled ?? false;
+    this.underdogMode = Boolean(snap.underdogMode);
+    this.rebalance1v1 = Boolean(snap.rebalance1v1);
     this.activeModifiers = snap.activeModifiers ? [...snap.activeModifiers] : [];
     this.mayhemTriggered = Boolean(snap.mayhemTriggered);
     this.isTiebreakerRound = Boolean(snap.isTiebreakerRound);
@@ -4215,12 +4170,17 @@ export class WarlockEngine {
           y = prev.y + dy * 0.55;
         }
       }
+      const sizeBuff = sp.sizeBuff ?? 'none';
       return {
         ...sp,
         x,
         y,
         wins: sp.wins ?? 0,
-        radius: PLAYER_RADIUS,
+        sacrifices: normalizeSacrifices(sp.sacrifices),
+        radius: getPlayerRadiusForBuff(sizeBuff),
+        sizeBuff,
+        sizeBuffTimer: sp.sizeBuffTimer ?? 0,
+        roundBountyGold: 0,
         dashDirX: Math.cos(sp.aimAngle),
         dashDirY: Math.sin(sp.aimAngle),
         doubleCastTimer: 0,
@@ -4265,6 +4225,7 @@ export class WarlockEngine {
     this.lavaBalls = (snap.lavaBalls ?? []).map((lb) => ({ ...lb }));
     this.rootZones = (snap.rootZones ?? []).map((rz) => ({ ...rz }));
     this.bushes = (snap.bushes ?? []).map((b) => ({ ...b }));
+    this.powerups = (snap.powerups ?? []).map((pu) => ({ ...pu }));
 
     if (snap.felhound) {
       let fx = snap.felhound.x;

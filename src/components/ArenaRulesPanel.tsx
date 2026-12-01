@@ -1,0 +1,503 @@
+import React, { useEffect, useState } from 'react';
+import { Check, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
+import {
+  ALL_POWERUP_KINDS,
+  ALL_TOGGLEABLE_MODIFIERS,
+  MODIFIER_META,
+  POWERUP_META,
+} from '../game/constants';
+import {
+  cloneMatchOptions,
+  createPresetRecord,
+  loadModifierPresets,
+  matchOptionsEqual,
+  MAX_PRESET_NAME_LENGTH,
+  ModifierPreset,
+  sanitizePresetName,
+  saveModifierPresets,
+} from '../game/profile';
+import { MatchOptions, PowerupKind, ToggleableModifier } from '../game/types';
+
+interface ArenaRulesPanelProps {
+  matchOptions: MatchOptions;
+  onChangeMatchOptions: (next: MatchOptions) => void;
+  readOnly?: boolean;
+  compact?: boolean;
+  idPrefix?: string;
+}
+
+export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
+  matchOptions,
+  onChangeMatchOptions,
+  readOnly = false,
+  compact = false,
+  idPrefix = 'rules',
+}) => {
+  const [presets, setPresets] = useState<ModifierPreset[]>(() => loadModifierPresets());
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('');
+  const [presetMode, setPresetMode] = useState<'idle' | 'creating' | 'renaming'>('idle');
+  const [draftName, setDraftName] = useState('');
+
+  // Auto-detect matching preset when options change externally (e.g. initial load)
+  useEffect(() => {
+    if (selectedPresetId) {
+      const stillExists = presets.some((p) => p.id === selectedPresetId);
+      if (!stillExists) {
+        setSelectedPresetId('');
+      }
+    }
+  }, [presets, selectedPresetId]);
+
+  const selectedPreset = presets.find((p) => p.id === selectedPresetId) ?? null;
+  const isPresetModified = Boolean(
+    selectedPreset && !matchOptionsEqual(selectedPreset.options, matchOptions)
+  );
+
+  const persistPresets = (next: ModifierPreset[]) => {
+    setPresets(next);
+    saveModifierPresets(next);
+  };
+
+  const updateOptions = (patch: Partial<MatchOptions>) => {
+    if (readOnly) return;
+    onChangeMatchOptions(
+      cloneMatchOptions({
+        ...matchOptions,
+        ...patch,
+        enabledModifiers: patch.enabledModifiers
+          ? { ...matchOptions.enabledModifiers, ...patch.enabledModifiers }
+          : { ...matchOptions.enabledModifiers },
+        enabledPowerups: patch.enabledPowerups
+          ? { ...matchOptions.enabledPowerups, ...patch.enabledPowerups }
+          : { ...matchOptions.enabledPowerups },
+      })
+    );
+  };
+
+  const toggleModifierKey = (mod: ToggleableModifier) => {
+    updateOptions({
+      enabledModifiers: {
+        ...matchOptions.enabledModifiers,
+        [mod]: !matchOptions.enabledModifiers[mod],
+      },
+    });
+  };
+
+  const togglePowerupKey = (kind: PowerupKind) => {
+    updateOptions({
+      enabledPowerups: {
+        ...matchOptions.enabledPowerups,
+        [kind]: !matchOptions.enabledPowerups[kind],
+      },
+    });
+  };
+
+  const handleSelectPreset = (id: string) => {
+    setSelectedPresetId(id);
+    setPresetMode('idle');
+    const found = presets.find((p) => p.id === id);
+    if (found) {
+      onChangeMatchOptions(cloneMatchOptions(found.options));
+    }
+  };
+
+  const handleStartCreate = () => {
+    setDraftName('');
+    setPresetMode('creating');
+  };
+
+  const handleStartRename = () => {
+    if (!selectedPreset) return;
+    setDraftName(selectedPreset.name);
+    setPresetMode('renaming');
+  };
+
+  const handleConfirmDraft = () => {
+    const clean = sanitizePresetName(draftName);
+    if (!clean) return;
+    if (presetMode === 'creating') {
+      const created = createPresetRecord(clean, matchOptions);
+      const next = [...presets, created];
+      persistPresets(next);
+      setSelectedPresetId(created.id);
+    } else if (presetMode === 'renaming' && selectedPreset) {
+      const next = presets.map((p) =>
+        p.id === selectedPreset.id ? { ...p, name: clean, updatedAt: Date.now() } : p
+      );
+      persistPresets(next);
+    }
+    setDraftName('');
+    setPresetMode('idle');
+  };
+
+  const handleUpdateSelectedPreset = () => {
+    if (!selectedPreset) return;
+    const next = presets.map((p) =>
+      p.id === selectedPreset.id
+        ? { ...p, options: cloneMatchOptions(matchOptions), updatedAt: Date.now() }
+        : p
+    );
+    persistPresets(next);
+  };
+
+  const handleDeleteSelectedPreset = () => {
+    if (!selectedPreset) return;
+    const next = presets.filter((p) => p.id !== selectedPreset.id);
+    persistPresets(next);
+    setSelectedPresetId('');
+    setPresetMode('idle');
+  };
+
+  const enabledModCount = ALL_TOGGLEABLE_MODIFIERS.filter(
+    (m) => matchOptions.enabledModifiers[m]
+  ).length;
+  const enabledPowerupCount = ALL_POWERUP_KINDS.filter(
+    (k) => matchOptions.enabledPowerups[k]
+  ).length;
+
+  // Read-only Guest summary (unboxed inline typography, zero pills)
+  if (readOnly) {
+    const activeMods = ALL_TOGGLEABLE_MODIFIERS.filter((m) => matchOptions.enabledModifiers[m]);
+    const activePups = ALL_POWERUP_KINDS.filter((k) => matchOptions.enabledPowerups[k]);
+    return (
+      <div className="space-y-1.5 text-xs">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono-num">
+          <span className={matchOptions.modifiersEnabled ? 'text-amber-300' : 'text-[#786d65]'}>
+            Modifiers:{' '}
+            {matchOptions.modifiersEnabled ? `ON (${matchOptions.modifierChance}%)` : 'OFF'}
+          </span>
+          <span className="text-[#564b46]">·</span>
+          <span className={matchOptions.skillsEnabled ? 'text-purple-300' : 'text-[#786d65]'}>
+            Skills: {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
+          </span>
+          <span className="text-[#564b46]">·</span>
+          <span className={matchOptions.underdogMode ? 'text-yellow-300' : 'text-[#786d65]'}>
+            Underdog: {matchOptions.underdogMode ? 'ON' : 'OFF'}
+          </span>
+          <span className="text-[#564b46]">·</span>
+          <span className={matchOptions.rebalance1v1 ? 'text-sky-300' : 'text-[#786d65]'}>
+            1v1 Rebalance: {matchOptions.rebalance1v1 ? 'ON' : 'OFF'}
+          </span>
+        </div>
+
+        {matchOptions.modifiersEnabled && (
+          <div className="text-[11px] text-[#b2a69c]">
+            <span className="text-[#8f8278]">Pool: </span>
+            {activeMods.length > 0
+              ? activeMods.map((m) => MODIFIER_META[m].name).join(' · ')
+              : 'None enabled'}
+            {matchOptions.enabledModifiers.powerups && (
+              <span className="text-[#8f8278]">
+                {' '}
+                (Powerups:{' '}
+                {activePups.length > 0
+                  ? activePups.map((k) => POWERUP_META[k].name).join(', ')
+                  : 'None'}
+                )
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {/* Saved Presets CRUD Bar */}
+      <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md px-2.5 py-2 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <span className="text-[11px] font-medium text-[#a5988d] whitespace-nowrap">
+              Rule Preset
+            </span>
+            <select
+              aria-label="Select saved rule preset"
+              value={selectedPresetId}
+              onChange={(e) => handleSelectPreset(e.target.value)}
+              className="flex-1 min-w-[120px] px-2 py-1 text-xs bg-[#161119] border border-[#342725] rounded text-[#f5efe6] focus:outline-none focus:border-orange-500 cursor-pointer"
+            >
+              <option value="">
+                {presets.length > 0 ? 'Custom / Unsaved' : 'No saved presets'}
+              </option>
+              {presets.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.name}
+                  {preset.id === selectedPresetId && isPresetModified ? ' (Modified)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {selectedPreset && isPresetModified && (
+              <button
+                type="button"
+                onClick={handleUpdateSelectedPreset}
+                title="Save current changes to selected preset"
+                className="px-2 py-1 text-[11px] font-semibold rounded border border-amber-500/50 bg-amber-600/20 text-amber-200 hover:bg-amber-600/30 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Save className="w-3 h-3" />
+                <span>Update</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleStartCreate}
+              title="Save current arena rules as a new preset"
+              className="px-2 py-1 text-[11px] font-semibold rounded border border-[#3a2c29] bg-[#1a141c] text-[#e6dbd0] hover:text-amber-200 hover:border-orange-500/50 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Save As</span>
+            </button>
+            {selectedPreset && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleStartRename}
+                  aria-label="Rename selected preset"
+                  title="Rename selected preset"
+                  className="p-1 text-[#a5988d] hover:text-amber-200 border border-[#2d2321] bg-[#141017] rounded cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteSelectedPreset}
+                  aria-label="Delete selected preset"
+                  title="Delete selected preset"
+                  className="p-1 text-[#a5988d] hover:text-red-400 border border-[#2d2321] bg-[#141017] rounded cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {presetMode !== 'idle' && (
+          <div className="flex items-center gap-1.5 pt-1 border-t border-[#241c1b]">
+            <input
+              type="text"
+              maxLength={MAX_PRESET_NAME_LENGTH}
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleConfirmDraft();
+                } else if (e.key === 'Escape') {
+                  setPresetMode('idle');
+                }
+              }}
+              placeholder={presetMode === 'creating' ? 'Preset name...' : 'New preset name...'}
+              autoFocus
+              className="flex-1 min-w-0 px-2 py-1 text-xs bg-[#161119] border border-orange-500/60 rounded text-[#f5efe6] focus:outline-none select-text"
+            />
+            <button
+              type="button"
+              onClick={handleConfirmDraft}
+              disabled={!sanitizePresetName(draftName)}
+              className="px-2 py-1 text-[11px] font-semibold rounded bg-orange-600 hover:bg-orange-500 disabled:bg-[#2a2120] disabled:text-[#6f645d] text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Check className="w-3 h-3" />
+              <span>{presetMode === 'creating' ? 'Save' : 'Rename'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPresetMode('idle')}
+              aria-label="Cancel preset edit"
+              className="p-1 text-[#9c8f85] hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Modular Core Arena Rule Toggles */}
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => updateOptions({ modifiersEnabled: !matchOptions.modifiersEnabled })}
+          title="Enable random environmental modifiers each round"
+          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+            matchOptions.modifiersEnabled
+              ? 'bg-orange-600/20 border-orange-500/70 text-amber-200'
+              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
+          }`}
+        >
+          <span className="truncate">Modifiers ({matchOptions.modifierChance}%)</span>
+          <span className="font-mono-num text-[10px] shrink-0">
+            {matchOptions.modifiersEnabled ? 'ON' : 'OFF'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateOptions({ skillsEnabled: !matchOptions.skillsEnabled })}
+          title="Each player picks 1 locked utility skill at match start (Stealth, Ice Block, Root Orb, Blink)"
+          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+            matchOptions.skillsEnabled
+              ? 'bg-purple-600/20 border-purple-400/70 text-purple-200'
+              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
+          }`}
+        >
+          <span className="truncate">Warlock Skills</span>
+          <span className="font-mono-num text-[10px] shrink-0">
+            {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateOptions({ underdogMode: !matchOptions.underdogMode })}
+          title="Players 2+ kills behind the leader see private bounty markers on higher-kill opponents and earn +1g per bounty kill"
+          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+            matchOptions.underdogMode
+              ? 'bg-yellow-500/20 border-yellow-400/70 text-yellow-200'
+              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
+          }`}
+        >
+          <span className="truncate">Underdog Mode</span>
+          <span className="font-mono-num text-[10px] shrink-0">
+            {matchOptions.underdogMode ? 'ON' : 'OFF'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateOptions({ rebalance1v1: !matchOptions.rebalance1v1 })}
+          title="30% smaller initial & final arena, 30% lower base cooldowns (Fireball, Dash, Reflect), 20% shorter Reflect duration, 0g kill gold"
+          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-2 cursor-pointer whitespace-nowrap ${
+            matchOptions.rebalance1v1
+              ? 'bg-sky-600/20 border-sky-400/70 text-sky-200'
+              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
+          }`}
+        >
+          <span className="truncate">1v1 Rebalance</span>
+          <span className="font-mono-num text-[10px] shrink-0">
+            {matchOptions.rebalance1v1 ? 'ON' : 'OFF'}
+          </span>
+        </button>
+      </div>
+
+      {/* 1v1 Rebalance inline summary line */}
+      {matchOptions.rebalance1v1 && (
+        <div className="text-[11px] font-mono-num text-sky-300/90 px-0.5">
+          1v1 Active · -30% Map Size · -30% Base CDs · -20% Reflect Duration · 0g/Kill
+        </div>
+      )}
+
+      {/* Random Modifiers Sub-Panel */}
+      {matchOptions.modifiersEnabled && (
+        <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <label
+              htmlFor={`${idPrefix}-mod-chance`}
+              className="text-[11px] font-medium text-[#b2a69c] whitespace-nowrap"
+            >
+              Trigger Chance
+            </label>
+            <input
+              id={`${idPrefix}-mod-chance`}
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={matchOptions.modifierChance}
+              onChange={(e) => updateOptions({ modifierChance: Number(e.target.value) })}
+              className="flex-1 accent-orange-500 cursor-pointer h-1.5"
+            />
+            <span className="font-mono-num text-xs font-semibold text-amber-300 w-9 text-right">
+              {matchOptions.modifierChance}%
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
+            <span>
+              Modifier Pool ({enabledModCount}/{ALL_TOGGLEABLE_MODIFIERS.length} active)
+            </span>
+            {enabledModCount === 0 && <span className="text-amber-400">Enable at least 1</span>}
+          </div>
+
+          <div className={`grid gap-1.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'}`}>
+            {ALL_TOGGLEABLE_MODIFIERS.map((mod) => {
+              const active = matchOptions.enabledModifiers[mod];
+              const meta = MODIFIER_META[mod];
+              return (
+                <button
+                  key={mod}
+                  type="button"
+                  title={meta.description}
+                  onClick={() => toggleModifierKey(mod)}
+                  className={`px-2 py-1.5 text-[11px] font-medium rounded border transition-colors flex items-center justify-between gap-1.5 cursor-pointer text-left ${
+                    active
+                      ? 'bg-[#1a141c] text-[#f5efe6]'
+                      : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
+                  }`}
+                  style={{
+                    borderColor: active ? `${meta.color}80` : undefined,
+                  }}
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: active ? meta.color : '#3f3632' }}
+                    />
+                    <span className="truncate">{meta.name}</span>
+                  </span>
+                  <span className="font-mono-num text-[9px] shrink-0">
+                    {active ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Powerups Sub-Modifier Toggles (visible whenever Powerups modifier is toggled ON) */}
+          {matchOptions.enabledModifiers.powerups && (
+            <div className="pt-2 border-t border-[#241c1b] space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
+                <span>Powerup Drops ({enabledPowerupCount}/3 active · 20s buffs)</span>
+                {enabledPowerupCount === 0 && (
+                  <span className="text-amber-400">Enable at least 1 powerup</span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {ALL_POWERUP_KINDS.map((kind) => {
+                  const active = matchOptions.enabledPowerups[kind];
+                  const meta = POWERUP_META[kind];
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      title={meta.description}
+                      onClick={() => togglePowerupKey(kind)}
+                      className={`px-2 py-1.5 text-[11px] font-semibold rounded border transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-[#1b1520] text-[#f5efe6]'
+                          : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
+                      }`}
+                      style={{
+                        borderColor: active ? `${meta.color}88` : undefined,
+                      }}
+                    >
+                      <span className="truncate">{meta.name}</span>
+                      <span
+                        className="font-mono-num text-[9px] shrink-0"
+                        style={{ color: active ? meta.color : undefined }}
+                      >
+                        {active ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

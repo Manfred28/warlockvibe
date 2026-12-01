@@ -1,7 +1,8 @@
 import React from 'react';
-import { Crown, RotateCcw, Home, Play, Sparkles } from 'lucide-react';
+import { ArrowLeft, Crown, Home, Play, RotateCcw, Sparkles } from 'lucide-react';
 import { isWarlockCombatMode } from '../game/constants';
 import { GameMode, PlayerState, RoundSummary } from '../game/types';
+import { SacrificeBadges } from './SacrificeControls';
 import { PlayerUpgradesStrip } from './UpgradeIcons';
 
 interface MatchOverModalProps {
@@ -11,7 +12,9 @@ interface MatchOverModalProps {
   targetKills: number;
   summary: RoundSummary | null;
   isHostOrSolo: boolean;
+  canReturnToLobby?: boolean;
   onPlayAgain: () => void;
+  onReturnToLobby?: () => void;
   onReturnToTitle: () => void;
 }
 
@@ -22,7 +25,9 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
   targetKills,
   summary,
   isHostOrSolo,
+  canReturnToLobby = false,
   onPlayAgain,
+  onReturnToLobby,
   onReturnToTitle,
 }) => {
   const isFelhoundMode = gameMode === 'felhound';
@@ -80,6 +85,7 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
                     <span className="text-sm font-semibold text-[#f5efe6] truncate">
                       {p.name}
                     </span>
+                    <SacrificeBadges sacrifices={p.sacrifices} compact />
                   </div>
                   <div className="font-mono-num text-xs flex items-center gap-3.5 shrink-0">
                     {!isFelhoundMode && <span className="text-amber-300">{p.gold}g left</span>}
@@ -103,7 +109,7 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
           })}
         </div>
 
-        <div className="mt-7 flex items-center justify-center gap-3">
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
           {isHostOrSolo && (
             <button
               type="button"
@@ -112,6 +118,16 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
             >
               <RotateCcw className="w-4 h-4" />
               <span>Play Again</span>
+            </button>
+          )}
+          {canReturnToLobby && onReturnToLobby && (
+            <button
+              type="button"
+              onClick={onReturnToLobby}
+              className="px-5 py-2.5 bg-[#221a20] hover:bg-[#2d2329] border border-orange-500/40 text-amber-100 text-sm font-semibold rounded-md flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Return to Lobby</span>
             </button>
           )}
           <button

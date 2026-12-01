@@ -9,13 +9,18 @@ import type {
   MeteorStrike,
   NetworkSnapshot,
   PlayerCountOption,
+  PlayerSacrifices,
+  PowerupKind,
+  PowerupPickup,
   RootZone,
   RoundModifier,
   RoundSummary,
+  SizeBuffKind,
   SkillKey,
   SoundCue,
   UpgradeLevels,
 } from './types';
+import { clampSacrificeTier } from './rules';
 
 const PHASES: readonly GamePhase[] = [
   'TITLE',
@@ -34,7 +39,11 @@ const BUSH_STATES: readonly BushSegment['state'][] = [
   'destroyed',
 ];
 
+const POWERUP_KINDS: readonly PowerupKind[] = ['heal', 'gigantism', 'dwarfism'];
+const SIZE_BUFFS: readonly SizeBuffKind[] = ['none', 'gigantism', 'dwarfism'];
+
 type UpgradeTuple = [number, number, number, number, number, number];
+type SacrificeTuple = [number, number, number];
 
 type PlayerMetaTuple = [
   string, // 0: id
@@ -53,6 +62,7 @@ type PlayerMetaTuple = [
   number, // 13: skillLocked (0|1)
   number, // 14: skillMaxCd
   UpgradeTuple, // 15: upgrades
+  SacrificeTuple?, // 16: sacrifices [wealth, strength, health]
 ];
 
 interface PackedMeta {
@@ -61,6 +71,8 @@ interface PackedMeta {
   tk: number;
   me: number;
   se: number;
+  ud: number;
+  r1v1?: number;
   am: RoundModifier[];
   amr: number;
   bt: string;
@@ -92,6 +104,7 @@ export interface PackedSnapshot {
   lb?: number[][]; // lavaBalls
   rz?: Array<Array<number | string>>; // rootZones
   bu?: Array<Array<number | string | null>>; // bushes
+  pu?: number[][]; // powerups
   fh?: Array<number | string | null>; // felhound
   bl?: Array<number | string | null>; // ball
 }
@@ -123,6 +136,18 @@ function decodeUpgrades(t: UpgradeTuple): UpgradeLevels {
     extraLife: t[3] ?? 0,
     dashCooldown: t[4] ?? 0,
     shieldCooldown: t[5] ?? 0,
+  };
+}
+
+function encodeSacrifices(s?: PlayerSacrifices): SacrificeTuple {
+  return [s?.wealth ?? 0, s?.strength ?? 0, s?.health ?? 0];
+}
+
+function decodeSacrifices(t?: SacrificeTuple): PlayerSacrifices {
+  return {
+    wealth: clampSacrificeTier(t?.[0]),
+    strength: clampSacrificeTier(t?.[1]),
+    health: clampSacrificeTier(t?.[2]),
   };
 }
 
@@ -176,6 +201,7 @@ export class SnapshotPacker {
         pl.skillLocked ? 1 : 0,
         r2(pl.skillMaxCd),
         encodeUpgrades(pl.upgrades),
+        encodeSacrifices(pl.sacrifices),
       ];
     });
 
@@ -185,6 +211,8 @@ export class SnapshotPacker {
       tk: snap.targetKills,
       me: snap.modifiersEnabled ? 1 : 0,
       se: snap.skillsEnabled ? 1 : 0,
+      ud: snap.underdogMode ? 1 : 0,
+      r1v1: snap.rebalance1v1 ? 1 : 0,
       am: snap.activeModifiers,
       amr: snap.arenaMaxRadius,
       bt: snap.bannerText,
@@ -211,11 +239,13 @@ export class SnapshotPacker {
     }
 
     const players: number[][] = snap.players.map((pl, idx) => {
+      const sizeBuffIdx = Math.max(0, SIZE_BUFFS.indexOf(pl.sizeBuff ?? 'none'));
       const flags =
         (pl.alive ? 1 : 0) |
         (pl.inBush ? 2 : 0) |
         (pl.inLava ? 4 : 0) |
-        (pl.shopReady ? 8 : 0);
+        (pl.shopReady ? 8 : 0) |
+        ((sizeBuffIdx & 3) << 4);
 
       const row: number[] = [
         idx,
@@ -245,6 +275,7 @@ export class SnapshotPacker {
         r2(pl.invulnTimer),
         r2(pl.hitFlashTimer),
         r2(pl.castRecoilTimer),
+        r1(pl.sizeBuffTimer ?? 0),
       ];
       // Trim trailing zeros past gold (index 12) for huge savings during normal movement
       while (row.length > 13 && row[row.length - 1] === 0) {
@@ -375,6 +406,18 @@ export class SnapshotPacker {
       ]);
     }
 
+    if (snap.powerups && snap.powerups.length > 0) {
+      out.pu = snap.powerups.map((pu) => [
+        pu.id,
+        Math.max(0, POWERUP_KINDS.indexOf(pu.kind)),
+        r1(pu.x),
+        r1(pu.y),
+        r1(pu.radius),
+        r1(pu.age),
+        r1(pu.maxAge),
+      ]);
+    }
+
     if (snap.felhound) {
       const f = snap.felhound;
       out.fh = [
@@ -467,6 +510,7 @@ export class SnapshotUnpacker {
         roundKills: row[11],
         gold: row[12],
         upgrades: decodeUpgrades(m[15]),
+        sacrifices: decodeSacrifices(m[16]),
         fireballCd: row[13] ?? 0,
         fireballMaxCd: m[8],
         dashCd: row[14] ?? 0,
@@ -491,6 +535,8 @@ export class SnapshotUnpacker {
         castRecoilTimer: row[26] ?? 0,
         inLava: (flags & 4) !== 0,
         shopReady: (flags & 8) !== 0,
+        sizeBuff: SIZE_BUFFS[(flags >> 4) & 3] ?? 'none',
+        sizeBuffTimer: row[27] ?? 0,
       };
     });
 
@@ -592,6 +638,18 @@ export class SnapshotUnpacker {
         }))
       : [];
 
+    const powerups: PowerupPickup[] = pk.pu
+      ? pk.pu.map((row) => ({
+          id: Number(row[0]),
+          kind: POWERUP_KINDS[Number(row[1])] ?? 'heal',
+          x: Number(row[2]),
+          y: Number(row[3]),
+          radius: Number(row[4]),
+          age: Number(row[5]),
+          maxAge: Number(row[6]),
+        }))
+      : [];
+
     let felhound: FelhoundEntity | null = null;
     if (pk.fh) {
       const f = pk.fh;
@@ -643,6 +701,8 @@ export class SnapshotUnpacker {
       targetKills: meta.tk,
       modifiersEnabled: meta.me === 1,
       skillsEnabled: meta.se === 1,
+      underdogMode: meta.ud === 1,
+      rebalance1v1: meta.r1v1 === 1,
       activeModifiers: meta.am,
       mayhemTriggered: (fl & 1) !== 0,
       isTiebreakerRound: (fl & 2) !== 0,
@@ -664,6 +724,7 @@ export class SnapshotUnpacker {
       lavaBalls,
       rootZones,
       bushes,
+      powerups,
       felhound,
       ball,
       killFeed: meta.kf,

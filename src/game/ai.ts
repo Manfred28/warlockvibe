@@ -15,6 +15,7 @@ import {
   MeteorStrike,
   PlayerInput,
   PlayerState,
+  PowerupPickup,
   Projectile,
   UpgradeKey,
 } from './types';
@@ -62,7 +63,8 @@ export class BotController {
     lavaPatches: LavaPatch[] = [],
     lavaBalls: LavaBallEntity[] = [],
     bushes: BushSegment[] = [],
-    hasFelhoundModifier = false
+    hasFelhoundModifier = false,
+    powerups: PowerupPickup[] = []
   ): PlayerInput {
     const mem = this.getMem(bot.id);
     mem.strafeTimer -= dt;
@@ -230,6 +232,29 @@ export class BotController {
     } else {
       aimX = 0;
       aimY = 0;
+    }
+
+    // 5b. Opportunistically collect nearby safe powerups
+    if (powerups.length > 0 && distFromCenter <= safeRadius && !imminentThreat) {
+      let bestPu: PowerupPickup | null = null;
+      let bestScore = Infinity;
+      for (const pu of powerups) {
+        if (Math.hypot(pu.x, pu.y) > safeRadius) continue;
+        if (pu.kind === 'heal' && bot.hp >= bot.maxHp * 0.92) continue;
+        const d = Math.hypot(pu.x - bot.x, pu.y - bot.y);
+        const priority = pu.kind === 'heal' && bot.hp < bot.maxHp * 0.65 ? d * 0.55 : d;
+        if (d < 220 && priority < bestScore) {
+          bestScore = priority;
+          bestPu = pu;
+        }
+      }
+      if (bestPu) {
+        const dx = bestPu.x - bot.x;
+        const dy = bestPu.y - bot.y;
+        const len = Math.hypot(dx, dy) || 1;
+        moveX += (dx / len) * 1.15;
+        moveY += (dy / len) * 1.15;
+      }
     }
 
     // 6. Dodge modifier hazards (meteors, lava patches, lava balls, burning bushes)

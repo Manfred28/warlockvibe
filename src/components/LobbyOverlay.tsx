@@ -1,11 +1,9 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Bot, Check, Copy, Link2, Play, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, Bot, Check, Copy, Link2, Play, Plus, Trash2, UserX } from 'lucide-react';
 import {
-  ALL_TOGGLEABLE_MODIFIERS,
   getDefaultScoreGoalForMode,
   getScorePresetsForMode,
   isWarlockCombatMode,
-  MODIFIER_META,
   PLAYER_COUNT_OPTIONS,
   PLAYER_PALETTES,
 } from '../game/constants';
@@ -14,9 +12,11 @@ import {
   LobbyMember,
   MatchOptions,
   PlayerCountOption,
-  ToggleableModifier,
+  PlayerSacrifices,
 } from '../game/types';
+import { ArenaRulesPanel } from './ArenaRulesPanel';
 import { AvatarPicker } from './AvatarPicker';
+import { SacrificeBadges, SacrificeSelector } from './SacrificeControls';
 
 interface LobbyOverlayProps {
   lobbyName: string;
@@ -33,6 +33,8 @@ interface LobbyOverlayProps {
   matchOptions: MatchOptions;
   avatarUrl: string | null;
   onChangeAvatar: (nextUrl: string | null) => void;
+  localSacrifices: PlayerSacrifices;
+  onChangeSacrifices: (next: PlayerSacrifices) => void;
   onChangeGameMode: (mode: GameMode) => void;
   onChangeMaxPlayers: (count: PlayerCountOption) => void;
   onChangeTargetKills: (kills: number) => void;
@@ -40,6 +42,7 @@ interface LobbyOverlayProps {
   onAddBot: () => void;
   onFillAllBots: () => void;
   onRemoveBot: (id: string) => void;
+  onKickPlayer: (id: string) => void;
   onStartMatch: () => void;
   onLeave: () => void;
 }
@@ -59,6 +62,8 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   matchOptions,
   avatarUrl,
   onChangeAvatar,
+  localSacrifices,
+  onChangeSacrifices,
   onChangeGameMode,
   onChangeMaxPlayers,
   onChangeTargetKills,
@@ -66,6 +71,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   onAddBot,
   onFillAllBots,
   onRemoveBot,
+  onKickPlayer,
   onStartMatch,
   onLeave,
 }) => {
@@ -112,19 +118,6 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
       // Ignore if copy is completely blocked
     }
   };
-
-  const toggleSingleModifier = (mod: ToggleableModifier) => {
-    onChangeMatchOptions({
-      enabledModifiers: {
-        ...matchOptions.enabledModifiers,
-        [mod]: !matchOptions.enabledModifiers[mod],
-      },
-    });
-  };
-
-  const activeModifierList = ALL_TOGGLEABLE_MODIFIERS.filter(
-    (m) => matchOptions.enabledModifiers[m]
-  );
 
   return (
     <div className="w-full h-full bg-[#0e0b0f] overflow-y-auto flex items-center justify-center p-6 select-none">
@@ -254,121 +247,21 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
           </div>
         </div>
 
-        {/* Warlock Arena / Last Man Standing Rule Toggles (Modifiers, Chance, Per-Modifier Toggles & Skills) */}
+        {/* Modular Arena Rules (Presets, Modifiers, Powerups, Skills, Underdog, 1v1 Rebalance) */}
         {isCombatMode && (
-          <div className="mt-3.5 pb-3.5 border-b border-[#2c2120] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs text-[#a89b90]">Arena Rules</span>
-              {isHost ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeMatchOptions({ modifiersEnabled: !matchOptions.modifiersEnabled })
-                    }
-                    className={`px-3 py-1.5 text-xs font-semibold rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                      matchOptions.modifiersEnabled
-                        ? 'bg-orange-600/25 border-orange-500/70 text-amber-200'
-                        : 'bg-[#100d13] border-[#2d2321] text-[#8f8278] hover:text-white'
-                    }`}
-                  >
-                    Random Modifiers ({matchOptions.modifierChance}%):{' '}
-                    {matchOptions.modifiersEnabled ? 'ON' : 'OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onChangeMatchOptions({ skillsEnabled: !matchOptions.skillsEnabled })
-                    }
-                    className={`px-3 py-1.5 text-xs font-semibold rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                      matchOptions.skillsEnabled
-                        ? 'bg-purple-600/25 border-purple-400/70 text-purple-200'
-                        : 'bg-[#100d13] border-[#2d2321] text-[#8f8278] hover:text-white'
-                    }`}
-                  >
-                    Warlock Skills: {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 text-xs font-mono-num">
-                  <span className={matchOptions.modifiersEnabled ? 'text-amber-300' : 'text-[#786d65]'}>
-                    Modifiers:{' '}
-                    {matchOptions.modifiersEnabled ? `ON (${matchOptions.modifierChance}%)` : 'OFF'}
-                  </span>
-                  <span className="text-[#564b46]">·</span>
-                  <span className={matchOptions.skillsEnabled ? 'text-purple-300' : 'text-[#786d65]'}>
-                    Skills: {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
-                  </span>
-                </div>
+          <div className="mt-3.5 pb-3.5 border-b border-[#2c2120] space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#a89b90]">Arena Rules</span>
+              {!isHost && (
+                <span className="text-[11px] text-[#786d65]">Controlled by Host</span>
               )}
             </div>
-
-            {matchOptions.modifiersEnabled && (
-              <div className="bg-[#100d13] border border-[#2d2321] rounded-md p-3 space-y-2.5">
-                {isHost ? (
-                  <>
-                    <div className="flex items-center justify-between gap-3">
-                      <label htmlFor="lobby-mod-chance" className="text-xs text-[#a89b90]">
-                        Modifier Chance per Round
-                      </label>
-                      <div className="flex items-center gap-2.5">
-                        <input
-                          id="lobby-mod-chance"
-                          type="range"
-                          min={0}
-                          max={100}
-                          step={5}
-                          value={matchOptions.modifierChance}
-                          onChange={(e) =>
-                            onChangeMatchOptions({ modifierChance: Number(e.target.value) })
-                          }
-                          className="w-28 accent-orange-500 cursor-pointer"
-                        />
-                        <span className="font-mono-num text-xs font-bold text-amber-300 w-9 text-right">
-                          {matchOptions.modifierChance}%
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                      {ALL_TOGGLEABLE_MODIFIERS.map((mod) => {
-                        const enabled = matchOptions.enabledModifiers[mod];
-                        const meta = MODIFIER_META[mod];
-                        return (
-                          <button
-                            key={mod}
-                            type="button"
-                            onClick={() => toggleSingleModifier(mod)}
-                            title={meta.description}
-                            className={`px-2.5 py-1.5 text-[11px] font-semibold rounded border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                              enabled
-                                ? 'bg-[#1c1620] text-[#f5efe6]'
-                                : 'bg-[#0b090d] border-[#261d1c] text-[#6d625b] hover:text-[#a89b90]'
-                            }`}
-                            style={{
-                              borderColor: enabled ? `${meta.color}88` : undefined,
-                            }}
-                          >
-                            <span className="truncate">{meta.name}</span>
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: enabled ? meta.color : '#3a2f2d' }}
-                            />
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                ) : (
-                  <div className="text-[11px] text-[#b2a69c]">
-                    <span className="text-[#8f8278]">Active Pool ({matchOptions.modifierChance}%): </span>
-                    {activeModifierList.length > 0
-                      ? activeModifierList.map((m) => MODIFIER_META[m].name).join(' · ')
-                      : 'None enabled'}
-                  </div>
-                )}
-              </div>
-            )}
+            <ArenaRulesPanel
+              matchOptions={matchOptions}
+              onChangeMatchOptions={(next) => onChangeMatchOptions(next)}
+              readOnly={!isHost}
+              idPrefix="lobby"
+            />
           </div>
         )}
 
@@ -397,6 +290,15 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               compact
             />
           </div>
+        </div>
+
+        {/* Personal Self-Imposed Handicaps ("Sacrifices") — configurable by both Host and Guests */}
+        <div className="mt-3">
+          <SacrificeSelector
+            sacrifices={localSacrifices}
+            onChange={onChangeSacrifices}
+            compact
+          />
         </div>
 
         {/* Connected Roster (displays each player's custom avatar with their mandatory color outline) */}
@@ -457,17 +359,32 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                   <span className="text-xs text-[#9c8f85] whitespace-nowrap">
                     {member.isHost ? 'Host' : member.isBot ? 'AI Bot' : 'Peer'}
                   </span>
+                  <SacrificeBadges sacrifices={member.sacrifices} compact />
                 </div>
-                {isHost && member.isBot && (
-                  <button
-                    type="button"
-                    onClick={() => onRemoveBot(member.id)}
-                    aria-label={`Remove ${member.name}`}
-                    className="p-1 text-[#9c8f85] hover:text-red-400 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isHost && member.isBot && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveBot(member.id)}
+                      aria-label={`Remove ${member.name}`}
+                      className="p-1 text-[#9c8f85] hover:text-red-400 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                  {isHost && !member.isBot && !member.isHost && (
+                    <button
+                      type="button"
+                      onClick={() => onKickPlayer(member.id)}
+                      title={`Kick ${member.name} from lobby (can rejoin)`}
+                      aria-label={`Kick ${member.name}`}
+                      className="px-2 py-1 text-[11px] font-medium text-red-300/90 hover:text-red-200 bg-[#251318] hover:bg-[#351a20] border border-red-500/35 rounded flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                      <span>Kick</span>
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}

@@ -4,7 +4,9 @@ import {
   MatchOptions,
   PlayerCountOption,
   PlayerState,
+  PowerupKind,
   RoundModifier,
+  SizeBuffKind,
   SkillDefinition,
   SkillKey,
   ToggleableModifier,
@@ -34,10 +36,11 @@ export function getDefaultScoreGoalForMode(mode: GameMode): number {
 }
 
 // Arena Geometry (world coordinates centered at 0,0) — Scales cleanly for 4, 6, and 8 player modes
+// Final map sizes are 15% smaller than previous baseline across all modes.
 export const ARENA_INITIAL_RADIUS = 435;
-export const ARENA_MIN_RADIUS = 290;
+export const ARENA_MIN_RADIUS = Math.round(290 * 0.85); // 247 (15% smaller final size)
 export const ARENA_SHRINK_DURATION = 31;
-export const FELHOUND_ARENA_RADIUS = 510;
+export const FELHOUND_ARENA_RADIUS = Math.round(510 * 0.85); // 434 (15% smaller final size)
 export const FELHOUND_DEFAULT_WINS = 3;
 export const SHOP_DURATION = 35;
 export const SHOP_AUTO_START_GRACE = 0.85;
@@ -52,33 +55,34 @@ export interface ArenaSizeConfig {
 
 /**
  * Scales initial map size for 4 / 6 / 8 players while keeping final shrunk size
- * 1.06x regular final size for 6-player and 1.1x regular final size for 8-player modes.
+ * 1.06x regular final size for 6-player and 1.1x regular final size for 8-player modes,
+ * with all final map sizes 15% tighter across every mode.
  */
 export function getArenaSizeConfig(playerCapacity: number): ArenaSizeConfig {
-  const baseSuddenDeathMin = ARENA_INITIAL_RADIUS * 0.3;
+  const baseSuddenDeathMin = ARENA_INITIAL_RADIUS * 0.3 * 0.85;
   if (playerCapacity >= 7) {
     return {
       initialRadius: 600,
-      minRadius: Math.round(ARENA_MIN_RADIUS * 1.1), // 1.1x regular final size (319)
-      suddenDeathMinRadius: Math.round(baseSuddenDeathMin * 1.1),
-      felhoundRadius: 650,
+      minRadius: Math.round(ARENA_MIN_RADIUS * 1.1), // 1.1x regular final size (272)
+      suddenDeathMinRadius: Math.round(baseSuddenDeathMin * 1.1), // 122
+      felhoundRadius: Math.round(650 * 0.85), // 553
       shrinkDuration: 41,
     };
   }
   if (playerCapacity >= 5) {
     return {
       initialRadius: 520,
-      minRadius: Math.round(ARENA_MIN_RADIUS * 1.06), // 1.06x regular final size (307)
-      suddenDeathMinRadius: Math.round(baseSuddenDeathMin * 1.06),
-      felhoundRadius: 580,
+      minRadius: Math.round(ARENA_MIN_RADIUS * 1.06), // 1.06x regular final size (262)
+      suddenDeathMinRadius: Math.round(baseSuddenDeathMin * 1.06), // 118
+      felhoundRadius: Math.round(580 * 0.85), // 493
       shrinkDuration: 36,
     };
   }
   return {
     initialRadius: ARENA_INITIAL_RADIUS,
-    minRadius: ARENA_MIN_RADIUS,
-    suddenDeathMinRadius: Math.round(baseSuddenDeathMin),
-    felhoundRadius: FELHOUND_ARENA_RADIUS,
+    minRadius: ARENA_MIN_RADIUS, // 247
+    suddenDeathMinRadius: Math.round(baseSuddenDeathMin), // 111
+    felhoundRadius: FELHOUND_ARENA_RADIUS, // 434
     shrinkDuration: ARENA_SHRINK_DURATION,
   };
 }
@@ -118,12 +122,43 @@ export const LAVA_TICK_SOUND_INTERVAL = 0.3;
 export const LAST_HIT_CREDIT_WINDOW = 8.0;
 export const ROUND_BASE_GOLD = 3;
 export const KILL_GOLD_REWARD = 1;
+export const UNDERDOG_KILL_DEFICIT = 2;
+export const UNDERDOG_BOUNTY_GOLD = 1;
+
+export function getTopKillCount(players: ReadonlyArray<Pick<PlayerState, 'kills'>>): number {
+  if (players.length === 0) return 0;
+  let top = players[0].kills;
+  for (let i = 1; i < players.length; i++) {
+    if (players[i].kills > top) top = players[i].kills;
+  }
+  return top;
+}
+
+export function isPlayerUnderdog(
+  player: Pick<PlayerState, 'kills'>,
+  players: ReadonlyArray<Pick<PlayerState, 'kills'>>,
+  underdogMode: boolean
+): boolean {
+  if (!underdogMode || players.length < 2) return false;
+  return getTopKillCount(players) - player.kills >= UNDERDOG_KILL_DEFICIT;
+}
+
+export function hasBountyForViewer(
+  target: Pick<PlayerState, 'id' | 'kills'>,
+  viewer: Pick<PlayerState, 'id' | 'kills'> | null,
+  players: ReadonlyArray<Pick<PlayerState, 'kills'>>,
+  underdogMode: boolean
+): boolean {
+  if (!viewer || !underdogMode || target.id === viewer.id) return false;
+  if (!isPlayerUnderdog(viewer, players, true)) return false;
+  return target.kills > viewer.kills;
+}
 
 // Random Round Modifiers (OFF by default; 15% chance by default when enabled)
 export const DEFAULT_MODIFIER_CHANCE = 15; // Percentage 0..100
 export const MODIFIER_TRIGGER_CHANCE = 0.15;
 export const SUDDEN_DEATH_SHRINK_DURATION = 16; // Rapid lava close-in
-export const SUDDEN_DEATH_MIN_RADIUS = Math.round(ARENA_INITIAL_RADIUS * 0.3); // Down to 30% of map (~131px)
+export const SUDDEN_DEATH_MIN_RADIUS = Math.round(ARENA_INITIAL_RADIUS * 0.3 * 0.85); // 111px (15% smaller final size)
 export const METEOR_TELEGRAPH_TIME = 1.35;
 export const LAVA_PATCH_DURATION = 12.0;
 export const LAVA_BALL_CONTACT_DPS = 30;
@@ -131,6 +166,25 @@ export const LAVA_BALL_PUSH_FORCE = 680;
 export const LAVA_BALL_BOOST_SIZE_MULT = 1.45;
 export const LAVA_BALL_BOOST_DMG_MULT = 1.35;
 export const LAVA_BALL_BOOST_KB_MULT = 1.35;
+
+// Powerups Modifier Constants
+export const POWERUP_RADIUS = 16;
+export const POWERUP_BUFF_DURATION = 20.0; // Gigantism & Dwarfism expire in 20s
+export const POWERUP_HEAL_AMOUNT = 35;
+export const POWERUP_MAX_ON_ARENA = 3;
+export const POWERUP_SPAWN_INTERVAL_MIN = 4.2;
+export const POWERUP_SPAWN_INTERVAL_MAX = 6.5;
+export const POWERUP_DESPAWN_TIME = 18.0;
+export const GIGANTISM_RADIUS_MULT = 1.38;
+export const GIGANTISM_FIREBALL_SIZE_MULT = 1.42;
+export const DWARFISM_RADIUS_MULT = 0.72;
+export const DWARFISM_SPEED_MULT = 1.15;
+
+export function getPlayerRadiusForBuff(buff: SizeBuffKind): number {
+  if (buff === 'gigantism') return Math.round(PLAYER_RADIUS * GIGANTISM_RADIUS_MULT * 10) / 10;
+  if (buff === 'dwarfism') return Math.round(PLAYER_RADIUS * DWARFISM_RADIUS_MULT * 10) / 10;
+  return PLAYER_RADIUS;
+}
 
 // Bushes Modifier Constants
 export const BUSH_BURN_DURATION = 2.4;
@@ -151,12 +205,39 @@ export const BASE_ROUND_MODIFIERS: BaseRoundModifier[] = [
   'lava_balls',
   'felhound_arena',
   'bushes',
+  'powerups',
 ];
 
 export const ALL_TOGGLEABLE_MODIFIERS: ToggleableModifier[] = [
   ...BASE_ROUND_MODIFIERS,
   'mayhem',
 ];
+
+export const ALL_POWERUP_KINDS: PowerupKind[] = ['heal', 'gigantism', 'dwarfism'];
+
+export const POWERUP_META: Record<
+  PowerupKind,
+  { name: string; shortLabel: string; description: string; color: string }
+> = {
+  heal: {
+    name: 'Heal',
+    shortLabel: 'HEAL',
+    description: `Instantly restores +${POWERUP_HEAL_AMOUNT} HP.`,
+    color: '#4ade80',
+  },
+  gigantism: {
+    name: 'Gigantism',
+    shortLabel: 'GIANT',
+    description: 'Bigger hitbox and bigger fireballs for 20s.',
+    color: '#fb923c',
+  },
+  dwarfism: {
+    name: 'Dwarfism',
+    shortLabel: 'DWARF',
+    description: 'Smaller hitbox and slightly faster movement for 20s.',
+    color: '#38bdf8',
+  },
+};
 
 export function createDefaultEnabledModifiers(): Record<ToggleableModifier, boolean> {
   return {
@@ -165,7 +246,16 @@ export function createDefaultEnabledModifiers(): Record<ToggleableModifier, bool
     lava_balls: true,
     felhound_arena: true,
     bushes: true,
+    powerups: true,
     mayhem: true,
+  };
+}
+
+export function createDefaultEnabledPowerups(): Record<PowerupKind, boolean> {
+  return {
+    heal: true,
+    gigantism: true,
+    dwarfism: true,
   };
 }
 
@@ -174,7 +264,33 @@ export function createDefaultMatchOptions(): MatchOptions {
     modifiersEnabled: false,
     modifierChance: DEFAULT_MODIFIER_CHANCE,
     enabledModifiers: createDefaultEnabledModifiers(),
+    enabledPowerups: createDefaultEnabledPowerups(),
     skillsEnabled: false,
+    underdogMode: false,
+    rebalance1v1: false,
+  };
+}
+
+export function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions {
+  const defaults = createDefaultMatchOptions();
+  const chance =
+    typeof raw?.modifierChance === 'number' && Number.isFinite(raw.modifierChance)
+      ? Math.max(0, Math.min(100, Math.round(raw.modifierChance)))
+      : DEFAULT_MODIFIER_CHANCE;
+  return {
+    modifiersEnabled: raw?.modifiersEnabled ?? defaults.modifiersEnabled,
+    modifierChance: chance,
+    enabledModifiers: {
+      ...createDefaultEnabledModifiers(),
+      ...(raw?.enabledModifiers ?? {}),
+    },
+    enabledPowerups: {
+      ...createDefaultEnabledPowerups(),
+      ...(raw?.enabledPowerups ?? {}),
+    },
+    skillsEnabled: raw?.skillsEnabled ?? defaults.skillsEnabled,
+    underdogMode: raw?.underdogMode ?? defaults.underdogMode,
+    rebalance1v1: raw?.rebalance1v1 ?? defaults.rebalance1v1,
   };
 }
 
@@ -197,7 +313,7 @@ export const MODIFIER_META: Record<
   sudden_death: {
     name: 'Sudden Death',
     shortLabel: 'SUDDEN DEATH',
-    description: 'Lava closes in rapidly all the way down to 30% of the arena.',
+    description: 'Lava closes in rapidly into a tiny final island.',
     color: '#f87171',
   },
   lava_balls: {
@@ -217,6 +333,12 @@ export const MODIFIER_META: Record<
     shortLabel: 'BUSHES',
     description: 'Outer vertical & inner horizontal bushes conceal warlocks. Fireballs briefly burn them; lava destroys them.',
     color: '#4ade80',
+  },
+  powerups: {
+    name: 'Powerups',
+    shortLabel: 'POWERUPS',
+    description: 'Heal, Gigantism (bigger hitbox & fireballs), and Dwarfism (smaller hitbox & speed boost) spawn on the arena. Buffs last 20s.',
+    color: '#2dd4bf',
   },
   mayhem: {
     name: 'Mayhem',
@@ -296,7 +418,7 @@ export const FIREBALL_DOUBLE_CAST_DELAY = 0.17; // Slight delay before second ca
 export const SHIELD_MAX_LV_SPEED_BONUS = 205;
 export const SHIELD_MAX_LV_SIZE_MULT = 1.14;
 export const REFLECT_MAX_SPEED = 1100;
-export const REFLECT_MAX_RADIUS = 40;
+export const REFLECT_MAX_RADIUS = 54;
 
 // Upgrade Level Curves (Index 0 = Base, 1 = Lv1, 2 = Lv2, 3 = Lv3)
 export const FIREBALL_RADIUS_BY_LEVEL = [13, 18.5, 25, 33] as const;

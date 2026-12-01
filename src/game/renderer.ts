@@ -2,7 +2,9 @@ import { avatarSpriteCache } from './avatar';
 import {
   ARENA_INITIAL_RADIUS,
   BUSH_PROXIMITY_REVEAL,
+  hasBountyForViewer,
   ICE_BLOCK_DURATION,
+  POWERUP_META,
   STEALTH_DURATION,
 } from './constants';
 import { WarlockEngine } from './engine';
@@ -14,6 +16,7 @@ import {
   LavaPatch,
   MeteorStrike,
   PlayerState,
+  PowerupPickup,
   Projectile,
   RootZone,
 } from './types';
@@ -63,6 +66,10 @@ export class WarlockRenderer {
   private lavaBallAuraSprite: HTMLCanvasElement | null = null;
   private lavaPatchSprite: HTMLCanvasElement | null = null;
   private felAuraSprite: HTMLCanvasElement | null = null;
+  private healGlowSprite: HTMLCanvasElement | null = null;
+  private giantGlowSprite: HTMLCanvasElement | null = null;
+  private dwarfGlowSprite: HTMLCanvasElement | null = null;
+  private bountyGlowSprite: HTMLCanvasElement | null = null;
 
   constructor() {
     if (typeof Image !== 'undefined') {
@@ -123,6 +130,26 @@ export class WarlockRenderer {
       [0, 'rgba(244, 63, 94, 0.52)'],
       [0.55, 'rgba(168, 85, 247, 0.34)'],
       [1, 'rgba(168, 85, 247, 0)'],
+    ]);
+    this.healGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(110, 231, 183, 0.72)'],
+      [0.5, 'rgba(52, 211, 153, 0.32)'],
+      [1, 'rgba(16, 185, 129, 0)'],
+    ]);
+    this.giantGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(253, 186, 116, 0.75)'],
+      [0.5, 'rgba(251, 146, 60, 0.34)'],
+      [1, 'rgba(234, 88, 12, 0)'],
+    ]);
+    this.dwarfGlowSprite = createGlowSprite(96, [
+      [0, 'rgba(125, 211, 252, 0.75)'],
+      [0.5, 'rgba(56, 189, 248, 0.34)'],
+      [1, 'rgba(2, 132, 199, 0)'],
+    ]);
+    this.bountyGlowSprite = createGlowSprite(128, [
+      [0, 'rgba(250, 204, 21, 0.36)'],
+      [0.55, 'rgba(245, 158, 11, 0.16)'],
+      [1, 'rgba(245, 158, 11, 0)'],
     ]);
 
     for (let i = 0; i < 65; i++) {
@@ -254,6 +281,11 @@ export class WarlockRenderer {
       }
     }
 
+    // 2e. Arena Powerups (Heal, Gigantism, Dwarfism)
+    for (const pu of engine.powerups) {
+      this.drawPowerupPickup(ctx, pu, timeSec);
+    }
+
     // 3. Stalker Sightline from Felhound to Ball/Holder (both Felhound mode & Felhound Hunt modifier!)
     const hasFelhoundEntity = Boolean(engine.felhound && engine.ball);
     if (hasFelhoundEntity && engine.felhound && engine.ball) {
@@ -303,6 +335,7 @@ export class WarlockRenderer {
 
     // 6. Warlocks (stay Warlocks in both Combat and Hungry Hungry Felhound!)
     const hasFelhoundMod = engine.hasModifier('felhound_arena');
+    const bountyActive = engine.underdogMode && !engine.isTiebreakerRound && !isFelhound;
     for (const p of engine.players) {
       if (!p.alive) continue;
       const isLocal = p.id === localPlayerId;
@@ -311,7 +344,18 @@ export class WarlockRenderer {
         localViewer && localViewer.alive
           ? Math.hypot(p.x - localViewer.x, p.y - localViewer.y)
           : Infinity;
-      this.drawWarlock(ctx, p, isLocal, isFelhound, hasFelhoundMod, holdsBall, viewerDist, timeSec);
+      const isBountyForLocal = hasBountyForViewer(p, localViewer, engine.players, bountyActive);
+      this.drawWarlock(
+        ctx,
+        p,
+        isLocal,
+        isFelhound,
+        hasFelhoundMod,
+        holdsBall,
+        viewerDist,
+        isBountyForLocal,
+        timeSec
+      );
     }
 
     // 6b. Intact Rectangular Bush canopies drawn over hiding players (more translucent if local viewer is inside)
@@ -734,6 +778,97 @@ export class WarlockRenderer {
     ctx.restore();
   }
 
+  private drawPowerupPickup(
+    ctx: CanvasRenderingContext2D,
+    pu: PowerupPickup,
+    t: number
+  ): void {
+    const remaining = Math.max(0, pu.maxAge - pu.age);
+    if (remaining < 3.5 && Math.floor(t * 10) % 2 === 0) {
+      return;
+    }
+
+    const meta = POWERUP_META[pu.kind];
+    const bob = Math.sin(t * 4.2 + pu.id) * 3.2;
+    const pulse = 1 + Math.sin(t * 5.2 + pu.id) * 0.08;
+    const glowSprite =
+      pu.kind === 'heal'
+        ? this.healGlowSprite
+        : pu.kind === 'gigantism'
+          ? this.giantGlowSprite
+          : this.dwarfGlowSprite;
+
+    ctx.save();
+    ctx.translate(pu.x, pu.y + bob);
+
+    if (glowSprite && !this.lowFxMode) {
+      const gSize = pu.radius * 3.8 * pulse;
+      ctx.drawImage(glowSprite, -gSize * 0.5, -gSize * 0.5, gSize, gSize);
+    }
+
+    // Ground shadow
+    ctx.beginPath();
+    ctx.ellipse(0, pu.radius + 5 - bob, pu.radius * 0.85, pu.radius * 0.34, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    ctx.fill();
+
+    // Obsidian rune disc
+    ctx.beginPath();
+    ctx.arc(0, 0, pu.radius, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(14, 11, 16, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = meta.color;
+    ctx.stroke();
+
+    // Inner distinct geometric sigil
+    ctx.fillStyle = meta.color;
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (pu.kind === 'heal') {
+      // Crisp emerald cross
+      ctx.fillRect(-3, -8.5, 6, 17);
+      ctx.fillRect(-8.5, -3, 17, 6);
+    } else if (pu.kind === 'gigantism') {
+      // Outward expanding arrows
+      ctx.beginPath();
+      ctx.moveTo(-7, -7);
+      ctx.lineTo(7, 7);
+      ctx.moveTo(7, -7);
+      ctx.lineTo(-7, 7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Swift twin chevrons for dwarfism
+      ctx.beginPath();
+      ctx.moveTo(-6, -5);
+      ctx.lineTo(0, -9);
+      ctx.lineTo(6, -5);
+      ctx.moveTo(-6, 2);
+      ctx.lineTo(0, -2);
+      ctx.lineTo(6, 2);
+      ctx.moveTo(-4, 7.5);
+      ctx.lineTo(0, 4.5);
+      ctx.lineTo(4, 7.5);
+      ctx.stroke();
+    }
+
+    // Compact readable label beneath pickup
+    ctx.font = '800 9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(0,0,0,0.85)';
+    ctx.fillText(meta.shortLabel, 0.8, pu.radius + 11.8);
+    ctx.fillStyle = meta.color;
+    ctx.fillText(meta.shortLabel, 0, pu.radius + 11);
+
+    ctx.restore();
+  }
+
   private drawWarlock(
     ctx: CanvasRenderingContext2D,
     p: PlayerState,
@@ -742,6 +877,7 @@ export class WarlockRenderer {
     hasFelhoundMod: boolean,
     holdsBall: boolean,
     viewerDist: number,
+    isBountyForLocal: boolean,
     t: number
   ): void {
     // Stealth: completely hidden from opponents unless briefly revealed by taking damage
@@ -776,6 +912,52 @@ export class WarlockRenderer {
       baseAlpha = 0.62;
     }
     ctx.globalAlpha = baseAlpha;
+
+    // Client-only Underdog Bounty Target Reticle (rendered ONLY on the qualifying underdog's client)
+    if (isBountyForLocal) {
+      const bountyPulse = 1 + Math.sin(t * 7) * 0.08;
+      if (this.bountyGlowSprite && !this.lowFxMode) {
+        const gSize = (p.radius + 26) * 2 * bountyPulse;
+        ctx.drawImage(this.bountyGlowSprite, -gSize * 0.5, -gSize * 0.5, gSize, gSize);
+      }
+      const reticleR = (p.radius + 11) * bountyPulse;
+      ctx.save();
+      ctx.rotate(t * 0.9);
+      ctx.beginPath();
+      ctx.arc(0, 0, reticleR, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // 4 cardinal crosshair ticks
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2.2;
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * (reticleR - 3), Math.sin(a) * (reticleR - 3));
+        ctx.lineTo(Math.cos(a) * (reticleR + 5), Math.sin(a) * (reticleR + 5));
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Active Powerup Size Buff Ring (Gigantism / Dwarfism)
+    if (p.sizeBuff !== 'none' && p.sizeBuffTimer > 0) {
+      const buffColor = p.sizeBuff === 'gigantism' ? '#fb923c' : '#38bdf8';
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 4.5, 0, Math.PI * 2);
+      ctx.strokeStyle = buffColor;
+      ctx.lineWidth = 1.8;
+      ctx.globalAlpha = baseAlpha * 0.82;
+      if (p.sizeBuff === 'dwarfism') {
+        ctx.setLineDash([4, 3]);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Drop shadow
     ctx.beginPath();
@@ -1058,6 +1240,16 @@ export class WarlockRenderer {
           ctx.closePath();
           ctx.fill();
         }
+      }
+
+      if (isBountyForLocal) {
+        const bountyY = holdsBall || p.livesRemaining > 0 ? barY - 17 : barY - 7;
+        ctx.font = '800 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#09070a';
+        ctx.fillText('+1g BOUNTY', 1, bountyY + 1);
+        ctx.fillStyle = '#facc15';
+        ctx.fillText('+1g BOUNTY', 0, bountyY);
       }
     }
 

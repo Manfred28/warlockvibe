@@ -2,11 +2,10 @@ import { joinRoom, type MessageAction, type Room, type JsonValue } from 'tryster
 import { isValidAvatarDataUrl } from './avatar';
 import {
   BOT_NAMES,
-  createDefaultEnabledModifiers,
   createDefaultMatchOptions,
-  DEFAULT_MODIFIER_CHANCE,
   getDefaultScoreGoalForMode,
   MAX_PLAYERS,
+  normalizeMatchOptions,
   PLAYER_PALETTES,
 } from './constants';
 import {
@@ -16,6 +15,7 @@ import {
   type WebRtcPeerStat,
 } from './diagnostics';
 import { MqttRoomRelay } from './mqttRelay';
+import { createDefaultSacrifices, normalizeSacrifices } from './rules';
 import { SnapshotPacker, SnapshotUnpacker } from './snapshotCodec';
 import {
   GameMode,
@@ -24,6 +24,7 @@ import {
   NetworkSnapshot,
   PlayerCountOption,
   PlayerInput,
+  PlayerSacrifices,
   SkillKey,
   UpgradeKey,
 } from './types';
@@ -69,6 +70,8 @@ export interface NetworkCallbacks {
   onAvatarUpdate: (playerId: string, avatarUrl: string | null) => void;
   onStatusChange: (status: string) => void;
   onRoleChange?: (isHost: boolean) => void;
+  onReturnToLobby?: (payload: LobbySyncPayload) => void;
+  onKicked?: (reason: string) => void;
 }
 
 interface WireEnvelope {
@@ -123,23 +126,6 @@ function simpleHash(input: string): string {
   return (h >>> 0).toString(36);
 }
 
-function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions {
-  const defaults = createDefaultMatchOptions();
-  const chance =
-    typeof raw?.modifierChance === 'number' && Number.isFinite(raw.modifierChance)
-      ? Math.max(0, Math.min(100, Math.round(raw.modifierChance)))
-      : DEFAULT_MODIFIER_CHANCE;
-  return {
-    modifiersEnabled: raw?.modifiersEnabled ?? defaults.modifiersEnabled,
-    modifierChance: chance,
-    enabledModifiers: {
-      ...createDefaultEnabledModifiers(),
-      ...(raw?.enabledModifiers ?? {}),
-    },
-    skillsEnabled: raw?.skillsEnabled ?? defaults.skillsEnabled,
-  };
-}
-
 /**
  * Zero-backend multiplayer manager for static hosting (GitHub Pages).
  * Runs three transports in parallel with automatic deduplication:
@@ -177,6 +163,9 @@ export class P2PNetworkManager {
   private actAvatar: MessageAction<JsonValue> | null = null;
   private actLeave: MessageAction<JsonValue> | null = null;
   private actPing: MessageAction<JsonValue> | null = null;
+  private actReturnLobby: MessageAction<JsonValue> | null = null;
+  private actKick: MessageAction<JsonValue> | null = null;
+  private actSacrifices: MessageAction<JsonValue> | null = null;
 
   private peerIdMap = new Map<string, string>(); // trystero peerId -> player localId
   private playerToRtcPeerId = new Map<string, string>(); // player localId -> trystero peerId
@@ -227,6 +216,7 @@ export class P2PNetworkManager {
 
   private localPlayerName = 'Archmage';
   private localAvatarUrl: string | null = null;
+  private localSacrifices: PlayerSacrifices = createDefaultSacrifices();
   private avatars = new Map<string, string>();
   private avatarBuffers = new Map<
     string,
@@ -410,6 +400,7 @@ export class P2PNetworkManager {
     targetKills: number;
     matchOptions?: MatchOptions;
     avatarUrl?: string | null;
+    sacrifices?: PlayerSacrifices;
   }): string {
     this.disconnect();
 
@@ -424,6 +415,7 @@ export class P2PNetworkManager {
     this.maxPlayers = options.maxPlayers ?? 4;
     this.targetKills = options.targetKills;
     this.matchOptions = normalizeMatchOptions(options.matchOptions);
+    this.localSacrifices = normalizeSacrifices(options.sacrifices);
     this.hostId = this.isHost ? this.localId : '';
     this.createdAt = Date.now();
     this.lastPongAt = 0;
@@ -455,6 +447,7 @@ export class P2PNetworkManager {
         slotIndex: 0,
         connected: true,
         avatarUrl: this.localAvatarUrl ?? undefined,
+        sacrifices: { ...this.localSacrifices },
       },
     ];
 
@@ -551,6 +544,9 @@ export class P2PNetworkManager {
       this.actAvatar = this.room.makeAction<JsonValue>('avatar');
       this.actLeave = this.room.makeAction<JsonValue>('leave');
       this.actPing = this.room.makeAction<JsonValue>('ping');
+      this.actReturnLobby = this.room.makeAction<JsonValue>('return_lobby');
+      this.actKick = this.room.makeAction<JsonValue>('kick');
+      this.actSacrifices = this.room.makeAction<JsonValue>('sacrifices');
 
       const bindAction = (ch: string, action: MessageAction<JsonValue>) => {
         action.onMessage((data, ctx) => {
@@ -585,6 +581,9 @@ export class P2PNetworkManager {
       bindAction('avatar', this.actAvatar);
       bindAction('leave', this.actLeave);
       bindAction('ping', this.actPing);
+      bindAction('return_lobby', this.actReturnLobby);
+      bindAction('kick', this.actKick);
+      bindAction('sacrifices', this.actSacrifices);
 
       this.room.onPeerJoin(({ peerId }) => {
         this.connected = true;
@@ -597,7 +596,11 @@ export class P2PNetworkManager {
           if (!this.isHost) {
             this.sendControl(
               'hello',
-              { playerId: this.localId, name: this.localPlayerName },
+              {
+                playerId: this.localId,
+                name: this.localPlayerName,
+                sacrifices: this.localSacrifices,
+              },
               peerId,
               true
             );
@@ -753,6 +756,47 @@ export class P2PNetworkManager {
     this.callbacks.onLobbyUpdate(this.buildLobbyPayload(false));
   }
 
+  public setLocalSacrifices(sacrifices: PlayerSacrifices): void {
+    const clean = normalizeSacrifices(sacrifices);
+    this.localSacrifices = clean;
+    this.members = this.members.map((m) =>
+      m.id === this.localId ? { ...m, sacrifices: { ...clean } } : m
+    );
+    if (this.isHost) {
+      this.broadcastLobby(false);
+    } else {
+      this.sendControl('sacrifices', { playerId: this.localId, sacrifices: clean }, this.getHostRtcTarget());
+      this.callbacks.onLobbyUpdate(this.buildLobbyPayload(false));
+    }
+  }
+
+  public kickPlayer(playerId: string): void {
+    if (!this.isHost || !playerId || playerId === this.localId) return;
+    const target = this.members.find((m) => m.id === playerId);
+    if (!target) return;
+    if (target.isBot) {
+      this.removeBot(playerId);
+      return;
+    }
+    // Notify target across all transports so they leave cleanly (and can rejoin later with a fresh peer ID)
+    this.sendControl('kick', {
+      targetId: playerId,
+      reason: `You were kicked from "${this.lobbyName}" by the host. You can rejoin anytime.`,
+    });
+    this.removeRemotePeer(playerId);
+  }
+
+  public returnToLobby(): void {
+    if (!this.isHost) return;
+    this.matchStarted = false;
+    this.snapshotPacker.reset();
+    const wirePayload = this.buildWireLobbyPayload(false);
+    this.sendControl('return_lobby', wirePayload);
+    const fullPayload = this.buildLobbyPayload(false);
+    this.callbacks.onLobbyUpdate(fullPayload);
+    this.callbacks.onReturnToLobby?.(fullPayload);
+  }
+
   public getAvatar(playerId: string): string | undefined {
     return this.avatars.get(playerId);
   }
@@ -838,6 +882,10 @@ export class P2PNetworkManager {
       enabledModifiers: {
         ...this.matchOptions.enabledModifiers,
         ...(opts.enabledModifiers ?? {}),
+      },
+      enabledPowerups: {
+        ...this.matchOptions.enabledPowerups,
+        ...(opts.enabledPowerups ?? {}),
       },
     });
     this.broadcastLobby(false);
@@ -965,6 +1013,9 @@ export class P2PNetworkManager {
     this.actAvatar = null;
     this.actLeave = null;
     this.actPing = null;
+    this.actReturnLobby = null;
+    this.actKick = null;
+    this.actSacrifices = null;
 
     this.peerIdMap.clear();
     this.playerToRtcPeerId.clear();
@@ -1038,7 +1089,11 @@ export class P2PNetworkManager {
   }
 
   private sendGuestHello(): void {
-    this.sendControl('hello', { playerId: this.localId, name: this.localPlayerName });
+    this.sendControl('hello', {
+      playerId: this.localId,
+      name: this.localPlayerName,
+      sacrifices: this.localSacrifices,
+    });
     if (this.localAvatarUrl) {
       this.broadcastAvatar(this.localId, this.localAvatarUrl);
     }
@@ -1118,6 +1173,7 @@ export class P2PNetworkManager {
       members: this.members.map((m) => ({
         ...m,
         avatarUrl: this.avatars.get(m.id),
+        sacrifices: normalizeSacrifices(m.sacrifices),
       })),
       gameMode: this.gameMode,
       maxPlayers: this.maxPlayers,
@@ -1125,6 +1181,7 @@ export class P2PNetworkManager {
       matchOptions: {
         ...this.matchOptions,
         enabledModifiers: { ...this.matchOptions.enabledModifiers },
+        enabledPowerups: { ...this.matchOptions.enabledPowerups },
       },
       hostId: this.isHost ? this.localId : this.hostId,
       hostCreatedAt: this.createdAt,
@@ -1135,13 +1192,17 @@ export class P2PNetworkManager {
   /** Strips heavy avatar data URLs from control payloads (sent separately via chunked 'avatar' channel) */
   private buildWireLobbyPayload(started: boolean): LobbySyncPayload {
     return {
-      members: this.members.map(({ avatarUrl: _omit, ...rest }) => rest),
+      members: this.members.map(({ avatarUrl: _omit, ...rest }) => ({
+        ...rest,
+        sacrifices: normalizeSacrifices(rest.sacrifices),
+      })),
       gameMode: this.gameMode,
       maxPlayers: this.maxPlayers,
       targetKills: this.targetKills,
       matchOptions: {
         ...this.matchOptions,
         enabledModifiers: { ...this.matchOptions.enabledModifiers },
+        enabledPowerups: { ...this.matchOptions.enabledPowerups },
       },
       hostId: this.isHost ? this.localId : this.hostId,
       hostCreatedAt: this.createdAt,
@@ -1208,6 +1269,12 @@ export class P2PNetworkManager {
         return this.actLeave;
       case 'ping':
         return this.actPing;
+      case 'return_lobby':
+        return this.actReturnLobby;
+      case 'kick':
+        return this.actKick;
+      case 'sacrifices':
+        return this.actSacrifices;
       default:
         return null;
     }
@@ -1443,9 +1510,11 @@ export class P2PNetworkManager {
           hostCreatedAt?: number;
           memberCount?: number;
           started?: boolean;
+          sacrifices?: PlayerSacrifices;
         };
         const pid = msg?.playerId || senderId;
         const incomingName = msg?.name?.replace(/\s+/g, ' ').trim().slice(0, 16) || 'Warlock';
+        const incomingSacrifices = msg?.sacrifices ? normalizeSacrifices(msg.sacrifices) : undefined;
 
         if (this.isHost && msg?.fromHost) {
           // Two players both clicked "Create Lobby" for the same lobby name — merge cleanly!
@@ -1470,6 +1539,9 @@ export class P2PNetworkManager {
             if (existing.name !== incomingName) {
               existing.name = incomingName;
             }
+            if (incomingSacrifices) {
+              existing.sacrifices = incomingSacrifices;
+            }
             // Reply with lightweight lobby sync without re-flooding heavy avatars over MQTT
             this.broadcastLobby(false);
             this.updateStatusDisplay();
@@ -1485,6 +1557,7 @@ export class P2PNetworkManager {
               slotIndex: this.members.length,
               connected: true,
               avatarUrl: this.avatars.get(pid),
+              sacrifices: incomingSacrifices ?? createDefaultSacrifices(),
             });
             this.reassignSlots();
           }
@@ -1701,6 +1774,38 @@ export class P2PNetworkManager {
         const msg = data as { playerId?: string; skill: SkillKey };
         if (msg?.skill) {
           this.callbacks.onSkillSelect(msg.playerId || senderId, msg.skill);
+        }
+        break;
+      }
+      case 'sacrifices': {
+        if (!this.isHost) return;
+        const msg = data as { playerId?: string; sacrifices?: PlayerSacrifices };
+        const pid = msg?.playerId || senderId;
+        const member = this.members.find((m) => m.id === pid);
+        if (member && !member.isBot && msg?.sacrifices) {
+          member.sacrifices = normalizeSacrifices(msg.sacrifices);
+          this.broadcastLobby(false);
+        }
+        break;
+      }
+      case 'return_lobby': {
+        if (this.isHost) return;
+        const payload = data as LobbySyncPayload;
+        if (!payload?.members) return;
+        this.matchStarted = false;
+        this.snapshotUnpacker.reset();
+        this.applyRemoteLobbyPayload(payload);
+        this.callbacks.onReturnToLobby?.(this.buildLobbyPayload(false));
+        break;
+      }
+      case 'kick': {
+        if (this.isHost) return;
+        const msg = data as { targetId?: string; reason?: string };
+        if (msg?.targetId === this.localId) {
+          const reason =
+            msg.reason || 'You were removed from the lobby by the host. You can rejoin anytime.';
+          this.disconnect();
+          this.callbacks.onKicked?.(reason);
         }
         break;
       }

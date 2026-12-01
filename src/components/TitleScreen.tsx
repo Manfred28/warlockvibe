@@ -1,17 +1,18 @@
 import React, { useState } from 'react';
-import { Flame, Shield, Swords, Users, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Flame, Shield, Swords, Users, Volume2, VolumeX, X, Zap } from 'lucide-react';
 import {
-  ALL_TOGGLEABLE_MODIFIERS,
   createDefaultMatchOptions,
   getDefaultScoreGoalForMode,
   getScorePresetsForMode,
   isWarlockCombatMode,
-  MODIFIER_META,
   PLAYER_COUNT_OPTIONS,
   PLAYER_PALETTES,
 } from '../game/constants';
-import { GameMode, MatchOptions, PlayerCountOption, ToggleableModifier } from '../game/types';
+import { cloneMatchOptions } from '../game/profile';
+import { GameMode, MatchOptions, PlayerCountOption, PlayerSacrifices } from '../game/types';
+import { ArenaRulesPanel } from './ArenaRulesPanel';
 import { AvatarPicker } from './AvatarPicker';
+import { SacrificeSelector } from './SacrificeControls';
 
 const KEYART_SRC = `${import.meta.env.BASE_URL}src/assets/images/warlock_arena_keyart_1795950260634.jpg`;
 
@@ -21,6 +22,10 @@ interface TitleScreenProps {
   onChangePlayerName: (nextName: string) => void;
   avatarUrl: string | null;
   onChangeAvatar: (nextUrl: string | null) => void;
+  sacrifices: PlayerSacrifices;
+  onChangeSacrifices: (next: PlayerSacrifices) => void;
+  kickNotice: string | null;
+  onDismissKickNotice: () => void;
   onToggleMute: () => void;
   onQuickBotMatch: (
     playerName: string,
@@ -47,6 +52,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onChangePlayerName,
   avatarUrl,
   onChangeAvatar,
+  sacrifices,
+  onChangeSacrifices,
+  kickNotice,
+  onDismissKickNotice,
   onToggleMute,
   onQuickBotMatch,
   onCreateLobby,
@@ -67,21 +76,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     setTargetScore(getDefaultScoreGoalForMode(nextMode));
   };
 
-  const toggleModifierKey = (mod: ToggleableModifier) => {
-    setMatchOptions((prev) => ({
-      ...prev,
-      enabledModifiers: {
-        ...prev.enabledModifiers,
-        [mod]: !prev.enabledModifiers[mod],
-      },
-    }));
-  };
-
-  const cloneMatchOptions = (): MatchOptions => ({
-    ...matchOptions,
-    enabledModifiers: { ...matchOptions.enabledModifiers },
-  });
-
   const isCombatMode = isWarlockCombatMode(gameMode);
   const scorePresets = getScorePresetsForMode(gameMode);
   const scoreUnitLabel =
@@ -92,9 +86,6 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       : gameMode === 'lms'
         ? 'Last Man Standing'
         : 'Hungry Hungry Felhound';
-  const enabledModCount = ALL_TOGGLEABLE_MODIFIERS.filter(
-    (m) => matchOptions.enabledModifiers[m]
-  ).length;
   const botCount = maxPlayers - 1;
 
   const handleLobbySubmit = (e: React.FormEvent) => {
@@ -107,7 +98,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         password.trim(),
         gameMode,
         targetScore,
-        cloneMatchOptions(),
+        cloneMatchOptions(matchOptions),
         maxPlayers
       );
     } else {
@@ -221,6 +212,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </text>
             </svg>
           </div>
+
+          {kickNotice && (
+            <div className="mb-3 w-full max-w-[880px] bg-[#1e1215]/95 border border-red-500/45 rounded-md px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-red-200">
+              <span>{kickNotice}</span>
+              <button
+                type="button"
+                onClick={onDismissKickNotice}
+                aria-label="Dismiss notice"
+                className="p-0.5 text-red-300/80 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           {/* Mode Selector Strip (applies cleanly to both Solo vs Bots and Create Lobby) */}
           <div className="mb-4 flex flex-wrap items-center justify-center gap-1 p-1 bg-[#141017]/95 border border-[#3a2a24] rounded-md">
@@ -352,118 +357,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </div>
 
                   {isCombatMode && (
-                    <div className="space-y-2.5 pt-0.5">
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setMatchOptions((prev) => ({
-                              ...prev,
-                              modifiersEnabled: !prev.modifiersEnabled,
-                            }))
-                          }
-                          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between cursor-pointer ${
-                            matchOptions.modifiersEnabled
-                              ? 'bg-orange-600/20 border-orange-500/70 text-amber-200'
-                              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
-                          }`}
-                        >
-                          <span>Modifiers ({matchOptions.modifierChance}%)</span>
-                          <span className="font-mono-num text-[10px]">
-                            {matchOptions.modifiersEnabled ? 'ON' : 'OFF'}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setMatchOptions((prev) => ({
-                              ...prev,
-                              skillsEnabled: !prev.skillsEnabled,
-                            }))
-                          }
-                          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between cursor-pointer ${
-                            matchOptions.skillsEnabled
-                              ? 'bg-purple-600/20 border-purple-400/70 text-purple-200'
-                              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
-                          }`}
-                        >
-                          <span>Warlock Skills</span>
-                          <span className="font-mono-num text-[10px]">
-                            {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
-                          </span>
-                        </button>
-                      </div>
-
-                      {matchOptions.modifiersEnabled && (
-                        <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 space-y-2">
-                          <div className="flex items-center justify-between gap-3">
-                            <label
-                              htmlFor="title-mod-chance"
-                              className="text-[11px] font-medium text-[#b2a69c] whitespace-nowrap"
-                            >
-                              Trigger Chance
-                            </label>
-                            <input
-                              id="title-mod-chance"
-                              type="range"
-                              min={0}
-                              max={100}
-                              step={5}
-                              value={matchOptions.modifierChance}
-                              onChange={(e) =>
-                                setMatchOptions((prev) => ({
-                                  ...prev,
-                                  modifierChance: Number(e.target.value),
-                                }))
-                              }
-                              className="flex-1 accent-orange-500 cursor-pointer h-1.5"
-                            />
-                            <span className="font-mono-num text-xs font-semibold text-amber-300 w-9 text-right">
-                              {matchOptions.modifierChance}%
-                            </span>
-                          </div>
-
-                          <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
-                            <span>Modifier Pool ({enabledModCount}/6 active)</span>
-                            {enabledModCount === 0 && (
-                              <span className="text-amber-400">Enable at least 1</span>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-1.5">
-                            {ALL_TOGGLEABLE_MODIFIERS.map((mod) => {
-                              const active = matchOptions.enabledModifiers[mod];
-                              const meta = MODIFIER_META[mod];
-                              return (
-                                <button
-                                  key={mod}
-                                  type="button"
-                                  title={meta.description}
-                                  onClick={() => toggleModifierKey(mod)}
-                                  className={`px-2 py-1.5 text-[11px] font-medium rounded border transition-colors flex items-center justify-between gap-1.5 cursor-pointer text-left ${
-                                    active
-                                      ? 'bg-[#1a141c] border-[#4b3830] text-[#f5efe6]'
-                                      : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
-                                  }`}
-                                >
-                                  <span className="flex items-center gap-1.5 truncate">
-                                    <span
-                                      className="w-2 h-2 rounded-full shrink-0"
-                                      style={{
-                                        backgroundColor: active ? meta.color : '#3f3632',
-                                      }}
-                                    />
-                                    <span className="truncate">{meta.name}</span>
-                                  </span>
-                                  <span className="font-mono-num text-[9px] shrink-0">
-                                    {active ? 'ON' : 'OFF'}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
+                    <div className="pt-0.5">
+                      <ArenaRulesPanel
+                        matchOptions={matchOptions}
+                        onChangeMatchOptions={setMatchOptions}
+                        compact
+                        idPrefix="title"
+                      />
                     </div>
                   )}
                 </div>
@@ -476,7 +376,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     playerName.trim() || 'Archmage',
                     gameMode,
                     targetScore,
-                    cloneMatchOptions(),
+                    cloneMatchOptions(matchOptions),
                     maxPlayers
                   )
                 }
@@ -567,9 +467,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
                 <p className="mt-3.5 text-xs text-[#9e9186] leading-relaxed">
                   {lobbyAction === 'create'
-                    ? `Creates a ${maxPlayers}-player ${modeDisplayName} lobby (first to ${targetScore} ${gameMode === 'warlock' ? 'kills' : 'wins'}). You can adjust mode, player count, modifiers, bots, or your custom avatar inside the lobby.`
-                    : 'Enter the host lobby name and password to connect directly over WebRTC DataChannels — your custom avatar syncs automatically to peers.'}
+                    ? `Creates a ${maxPlayers}-player ${modeDisplayName} lobby (first to ${targetScore} ${gameMode === 'warlock' ? 'kills' : 'wins'}). You can adjust mode, player count, rules, presets, bots, or your custom avatar inside the lobby.`
+                    : 'Enter the host lobby name and password to connect directly over WebRTC DataChannels — your custom avatar and sacrifices sync automatically to peers.'}
                 </p>
+
+                <div className="mt-4">
+                  <SacrificeSelector
+                    sacrifices={sacrifices}
+                    onChange={onChangeSacrifices}
+                    compact
+                  />
+                </div>
               </div>
 
               <button
@@ -610,9 +518,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <div className="flex items-start gap-2.5">
                 <Zap className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold text-[#f5efe6]">Skills &amp; Custom Modifiers</div>
+                  <div className="font-semibold text-[#f5efe6]">Rules, Powerups &amp; Sacrifices</div>
                   <p className="mt-0.5 leading-relaxed">
-                    Optional Warlock Skills (Stealth, Ice Block, Root Orb, Blink) and customizable round modifiers: Meteor Shower, Sudden Death, Lava Balls, Felhound Hunt, Shadow Bushes, and Mayhem (2 at once). Self-deaths cost -1 point.
+                    Toggle Warlock Skills, Underdog bounties (+1g &amp; private target markers when 2+ kills behind), 1v1 Rebalance (-30% arena &amp; base CDs, -20% reflect duration, 0g/kill), Powerups (Heal, Gigantism, Dwarfism for 20s), and optional self-imposed Sacrifices visible on scoreboards.
                   </p>
                 </div>
               </div>

@@ -24,11 +24,14 @@ import {
   buildLobbyInviteUrl,
   clearLobbyInviteFromUrl,
   loadSavedPlayerName,
+  loadSavedSacrifices,
   parseLobbyInviteFromUrl,
   sanitizePlayerName,
   savePlayerName,
+  savePlayerSacrifices,
 } from './game/profile';
 import { WarlockRenderer } from './game/renderer';
+import { normalizeSacrifices } from './game/rules';
 import { sound } from './game/sound';
 import {
   GameMode,
@@ -37,6 +40,7 @@ import {
   MatchOptions,
   PlayerCountOption,
   PlayerInput,
+  PlayerSacrifices,
   SkillKey,
   UpgradeKey,
 } from './game/types';
@@ -59,6 +63,8 @@ export default function App() {
   const [matchOptions, setMatchOptions] = useState<MatchOptions>(() => createDefaultMatchOptions());
   const [playerName, setPlayerName] = useState<string>(() => loadSavedPlayerName());
   const [avatarUrl, setAvatarUrl] = useState<string | null>(() => loadSavedAvatar());
+  const [sacrifices, setSacrifices] = useState<PlayerSacrifices>(() => loadSavedSacrifices());
+  const [kickNotice, setKickNotice] = useState<string | null>(null);
 
   // Throttled HUD & Shop snapshot for React overlays
   const [hud, setHud] = useState<HudState | null>(null);
@@ -84,6 +90,7 @@ export default function App() {
   const localPlayerIdRef = useRef<string>('solo-player');
   const playerNameRef = useRef<string>(playerName);
   const avatarUrlRef = useRef<string | null>(avatarUrl);
+  const sacrificesRef = useRef<PlayerSacrifices>(sacrifices);
   const isSoloRef = useRef<boolean>(true);
   const isHostRef = useRef<boolean>(true);
   const phaseRef = useRef<GamePhase>('TITLE');
@@ -123,6 +130,14 @@ export default function App() {
     saveCustomAvatar(nextUrl);
     netRef.current?.setLocalAvatar(nextUrl);
     engineRef.current.setPlayerAvatar(localPlayerIdRef.current, nextUrl);
+  }, []);
+
+  const handleChangeSacrifices = useCallback((next: PlayerSacrifices) => {
+    const clean = normalizeSacrifices(next);
+    sacrificesRef.current = clean;
+    setSacrifices(clean);
+    savePlayerSacrifices(clean);
+    netRef.current?.setLocalSacrifices(clean);
   }, []);
 
   const buildDiagnosticsSnapshot = useCallback(async (): Promise<AnalyticsReport> => {
@@ -208,6 +223,8 @@ export default function App() {
       mayhemTriggered: engine.mayhemTriggered,
       isTiebreakerRound: engine.isTiebreakerRound,
       skillsEnabled: engine.skillsEnabled,
+      underdogMode: engine.underdogMode,
+      rebalance1v1: engine.rebalance1v1,
       arenaPercent: pct,
       felhoundSpeed: engine.felhound ? Math.round(engine.felhound.speed) : 0,
       felhoundBaseSpeed: engine.felhound ? Math.round(engine.felhound.baseSpeed) : 0,
@@ -215,7 +232,11 @@ export default function App() {
       ballHolderName: holder?.name ?? null,
       bannerText: engine.bannerText,
       bannerSubtext: engine.bannerSubtext,
-      players: engine.players.map((p) => ({ ...p, upgrades: { ...p.upgrades } })),
+      players: engine.players.map((p) => ({
+        ...p,
+        upgrades: { ...p.upgrades },
+        sacrifices: { ...p.sacrifices },
+      })),
       localPlayerId: localPlayerIdRef.current,
       killFeed: [...engine.killFeed],
     });
@@ -308,6 +329,23 @@ export default function App() {
         isHostRef.current = nextIsHost;
         setIsHost(nextIsHost);
       },
+      onReturnToLobby: (payload: LobbySyncPayload) => {
+        engineRef.current.resetToLobby();
+        setPaused(false);
+        setLobbyMembers(payload.members);
+        setGameMode(payload.gameMode ?? 'warlock');
+        setMaxPlayers(payload.maxPlayers ?? 4);
+        setTargetKills(payload.targetKills);
+        setMatchOptions(payload.matchOptions ?? createDefaultMatchOptions());
+        syncPhase('LOBBY');
+      },
+      onKicked: (reason: string) => {
+        clearLobbyInviteFromUrl();
+        engineRef.current.resetToLobby();
+        setPaused(false);
+        setKickNotice(reason);
+        syncPhase('TITLE');
+      },
     });
 
     netRef.current = net;
@@ -336,6 +374,7 @@ export default function App() {
         gameMode: 'warlock',
         targetKills: 10,
         avatarUrl: avatarUrlRef.current,
+        sacrifices: sacrificesRef.current,
       });
       syncPhase('LOBBY');
     };
@@ -359,6 +398,7 @@ export default function App() {
       capacity: PlayerCountOption
     ) => {
       sound.unlock();
+      setKickNotice(null);
       netRef.current?.disconnect();
       isSoloRef.current = true;
       isHostRef.current = true;
@@ -382,6 +422,7 @@ export default function App() {
           slotIndex: 0,
           connected: true,
           avatarUrl: avatarUrlRef.current ?? undefined,
+          sacrifices: { ...sacrificesRef.current },
         },
         ...Array.from({ length: botCount }).map((_, i) => ({
           id: `bot-${i + 1}`,
@@ -420,6 +461,7 @@ export default function App() {
       capacity: PlayerCountOption
     ) => {
       sound.unlock();
+      setKickNotice(null);
       const net = netRef.current;
       if (!net) return;
       const cleanName = sanitizePlayerName(nextPlayerName) || 'Host Warlock';
@@ -451,6 +493,7 @@ export default function App() {
         targetKills: scoreGoal,
         matchOptions: options,
         avatarUrl: avatarUrlRef.current,
+        sacrifices: sacrificesRef.current,
       });
       syncPhase('LOBBY');
     },
@@ -460,6 +503,7 @@ export default function App() {
   const handleJoinLobby = useCallback(
     (nextPlayerName: string, name: string, password: string) => {
       sound.unlock();
+      setKickNotice(null);
       const net = netRef.current;
       if (!net) return;
       const cleanName = sanitizePlayerName(nextPlayerName) || 'Guest Warlock';
@@ -485,6 +529,7 @@ export default function App() {
         gameMode: 'warlock',
         targetKills: 10,
         avatarUrl: avatarUrlRef.current,
+        sacrifices: sacrificesRef.current,
       });
       syncPhase('LOBBY');
     },
@@ -499,10 +544,26 @@ export default function App() {
     syncPhase('TITLE');
   }, [syncPhase]);
 
+  const handleReturnToLobby = useCallback(() => {
+    if (isSoloRef.current || !isHostRef.current) return;
+    netRef.current?.returnToLobby();
+  }, []);
+
+  const handleKickPlayer = useCallback((peerId: string) => {
+    if (!isHostRef.current) return;
+    netRef.current?.kickPlayer(peerId);
+  }, []);
+
   const handlePlayAgain = useCallback(() => {
     sound.unlock();
     const members = lastSoloMembersRef.current.map((m) =>
-      m.id === 'solo-human' ? { ...m, avatarUrl: avatarUrlRef.current ?? undefined } : m
+      m.id === 'solo-human'
+        ? {
+            ...m,
+            avatarUrl: avatarUrlRef.current ?? undefined,
+            sacrifices: { ...sacrificesRef.current },
+          }
+        : m
     );
     const scoreGoal = lastTargetKillsRef.current;
     const mode = lastGameModeRef.current;
@@ -909,6 +970,10 @@ export default function App() {
           onChangePlayerName={handleChangePlayerName}
           avatarUrl={avatarUrl}
           onChangeAvatar={handleChangeAvatar}
+          sacrifices={sacrifices}
+          onChangeSacrifices={handleChangeSacrifices}
+          kickNotice={kickNotice}
+          onDismissKickNotice={() => setKickNotice(null)}
           onToggleMute={handleToggleMute}
           onQuickBotMatch={handleQuickBotMatch}
           onCreateLobby={handleCreateLobby}
@@ -937,6 +1002,8 @@ export default function App() {
           matchOptions={matchOptions}
           avatarUrl={avatarUrl}
           onChangeAvatar={handleChangeAvatar}
+          localSacrifices={sacrifices}
+          onChangeSacrifices={handleChangeSacrifices}
           onChangeGameMode={(m) => netRef.current?.setGameMode(m)}
           onChangeMaxPlayers={(c) => netRef.current?.setMaxPlayers(c)}
           onChangeTargetKills={(kills) => netRef.current?.setTargetKills(kills)}
@@ -944,6 +1011,7 @@ export default function App() {
           onAddBot={() => netRef.current?.addBot()}
           onFillAllBots={() => netRef.current?.fillAllBots()}
           onRemoveBot={(id) => netRef.current?.removeBot(id)}
+          onKickPlayer={handleKickPlayer}
           onStartMatch={() => netRef.current?.startMatch()}
           onLeave={handleReturnToTitle}
         />
@@ -954,6 +1022,7 @@ export default function App() {
 
   const engine = engineRef.current;
   void shopTick;
+  const canHostReturnToLobby = !isSoloMode && isHost;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0e0b0f]">
@@ -985,8 +1054,11 @@ export default function App() {
           players={engine.players}
           localPlayerId={localPlayerIdRef.current}
           targetKills={engine.targetKills}
+          rebalance1v1={engine.rebalance1v1}
+          canReturnToLobby={canHostReturnToLobby}
           onBuyUpgrade={handleBuyUpgrade}
           onToggleReady={handleToggleShopReady}
+          onReturnToLobby={handleReturnToLobby}
         />
       )}
 
@@ -1008,7 +1080,9 @@ export default function App() {
           targetKills={engine.targetKills}
           summary={engine.roundSummary}
           isHostOrSolo={isSoloMode || isHost}
+          canReturnToLobby={canHostReturnToLobby}
           onPlayAgain={handlePlayAgain}
+          onReturnToLobby={handleReturnToLobby}
           onReturnToTitle={handleReturnToTitle}
         />
       )}
