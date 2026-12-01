@@ -25,6 +25,7 @@ export function cloneMatchOptions(options: MatchOptions): MatchOptions {
     ...options,
     enabledModifiers: { ...options.enabledModifiers },
     enabledPowerups: { ...options.enabledPowerups },
+    enabledSkills: { ...options.enabledSkills },
   });
 }
 
@@ -46,6 +47,9 @@ export function matchOptionsEqual(a: MatchOptions, b: MatchOptions): boolean {
   }
   for (const k of Object.keys(na.enabledPowerups) as Array<keyof typeof na.enabledPowerups>) {
     if (na.enabledPowerups[k] !== nb.enabledPowerups[k]) return false;
+  }
+  for (const k of Object.keys(na.enabledSkills) as Array<keyof typeof na.enabledSkills>) {
+    if (na.enabledSkills[k] !== nb.enabledSkills[k]) return false;
   }
   return true;
 }

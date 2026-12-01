@@ -1044,6 +1044,7 @@ export default function App() {
           skillSelectTimer={engine.skillSelectTimer}
           players={engine.players}
           localPlayerId={localPlayerIdRef.current}
+          enabledSkills={engine.enabledSkills}
           onSelectSkill={handleSelectSkill}
         />
       )}

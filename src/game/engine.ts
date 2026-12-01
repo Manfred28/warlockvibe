@@ -1,6 +1,7 @@
 import { BotController } from './ai';
 import { diagnostics } from './diagnostics';
 import {
+  ALL_SKILL_KEYS,
   ARENA_INITIAL_RADIUS,
   ARENA_MIN_RADIUS,
   ARENA_SHRINK_DURATION,
@@ -16,6 +17,7 @@ import {
   canPlayerAffordAnyUpgrade,
   createDefaultEnabledModifiers,
   createDefaultEnabledPowerups,
+  createDefaultEnabledSkills,
   createDefaultMatchOptions,
   createDefaultUpgrades,
   DASH_DURATION_BY_LEVEL,
@@ -163,6 +165,7 @@ export class WarlockEngine {
   public powerupsEnabled = false;
   public enabledPowerups: Record<PowerupKind, boolean> = createDefaultEnabledPowerups();
   public skillsEnabled = false;
+  public enabledSkills: Record<SkillKey, boolean> = createDefaultEnabledSkills();
   public underdogMode = false;
   public rebalance1v1 = false;
   public activeModifiers: RoundModifier[] = [];
@@ -325,7 +328,12 @@ export class WarlockEngine {
       ...createDefaultEnabledPowerups(),
       ...(options.enabledPowerups ?? {}),
     };
-    this.skillsEnabled = options.skillsEnabled;
+    this.enabledSkills = {
+      ...createDefaultEnabledSkills(),
+      ...(options.enabledSkills ?? {}),
+    };
+    const activeSkillKeys = ALL_SKILL_KEYS.filter((k) => this.enabledSkills[k]);
+    this.skillsEnabled = Boolean(options.skillsEnabled && activeSkillKeys.length > 0);
     this.underdogMode = Boolean(options.underdogMode);
     this.activeModifiers = [];
     this.mayhemTriggered = false;
@@ -363,9 +371,10 @@ export class WarlockEngine {
       }
     }
 
-    const botSkillPool: SkillKey[] = [...SKILL_DEFS.map((s) => s.key)].sort(
-      () => Math.random() - 0.5
-    );
+    const enabledSkillPool = ALL_SKILL_KEYS.filter((k) => this.enabledSkills[k]);
+    const botSkillPool: SkillKey[] = [...enabledSkillPool].sort(() => Math.random() - 0.5);
+    const singleAutoSkill: SkillKey | null =
+      this.skillsEnabled && enabledSkillPool.length === 1 ? enabledSkillPool[0] : null;
     let botIdx = 0;
 
     this.players = members.map((m, idx) => {
@@ -384,20 +393,31 @@ export class WarlockEngine {
       );
       applyPlayerDerivedStats(player, this.rebalance1v1);
       player.hp = player.maxHp;
-      if (isWarlockCombatMode(gameMode) && this.skillsEnabled && m.isBot) {
-        const chosenSkill = botSkillPool[botIdx % botSkillPool.length];
-        botIdx++;
-        player.skill = chosenSkill;
-        player.skillLocked = true;
-        player.skillMaxCd = getEffectiveSkillCd(chosenSkill, player.sacrifices);
-        player.skillCd = 0;
+      if (isWarlockCombatMode(gameMode) && this.skillsEnabled && enabledSkillPool.length > 0) {
+        if (singleAutoSkill) {
+          player.skill = singleAutoSkill;
+          player.skillLocked = true;
+          player.skillMaxCd = getEffectiveSkillCd(singleAutoSkill, player.sacrifices);
+          player.skillCd = 0;
+        } else if (m.isBot) {
+          const chosenSkill = botSkillPool[botIdx % botSkillPool.length];
+          botIdx++;
+          player.skill = chosenSkill;
+          player.skillLocked = true;
+          player.skillMaxCd = getEffectiveSkillCd(chosenSkill, player.sacrifices);
+          player.skillCd = 0;
+        }
       }
       return player;
     });
 
     if (gameMode === 'felhound') {
       this.startFelhoundTiebreaker(undefined, 1);
-    } else if (this.skillsEnabled && this.players.some((p) => !p.isBot)) {
+    } else if (
+      this.skillsEnabled &&
+      enabledSkillPool.length > 1 &&
+      this.players.some((p) => !p.isBot)
+    ) {
       this.phase = 'SKILL_SELECT';
       this.skillSelectTimer = SKILL_SELECT_DURATION;
       this.arenaRadius = this.arenaInitialRadius;
@@ -419,6 +439,7 @@ export class WarlockEngine {
 
   public selectSkill(playerId: string, skill: SkillKey): boolean {
     if (this.phase !== 'SKILL_SELECT' || !this.skillsEnabled) return false;
+    if (!this.enabledSkills[skill]) return false;
     const player = this.players.find((p) => p.id === playerId);
     if (!player || player.skillLocked) return false;
     const def = getSkillDef(skill);
@@ -1026,13 +1047,15 @@ export class WarlockEngine {
     const humans = this.players.filter((p) => !p.isBot);
     const allLocked = humans.every((p) => p.skillLocked);
     if (allLocked || this.skillSelectTimer <= 0) {
+      const enabledPool = ALL_SKILL_KEYS.filter((k) => this.enabledSkills[k]);
+      const fallback: SkillKey = this.enabledSkills.blink
+        ? 'blink'
+        : (enabledPool[0] ?? 'blink');
       for (const p of humans) {
         if (!p.skillLocked) {
-          const fallback: SkillKey = 'blink';
-          const def = getSkillDef(fallback)!;
           p.skill = fallback;
           p.skillLocked = true;
-          p.skillMaxCd = def.cooldown;
+          p.skillMaxCd = getEffectiveSkillCd(fallback, p.sacrifices);
           p.skillCd = 0;
         }
       }
@@ -4115,6 +4138,7 @@ export class WarlockEngine {
       modifiersEnabled: this.modifiersEnabled,
       powerupsEnabled: this.powerupsEnabled,
       skillsEnabled: this.skillsEnabled,
+      enabledSkills: { ...this.enabledSkills },
       underdogMode: this.underdogMode,
       rebalance1v1: this.rebalance1v1,
       activeModifiers: [...this.activeModifiers],
@@ -4287,6 +4311,10 @@ export class WarlockEngine {
     this.modifiersEnabled = snap.modifiersEnabled ?? false;
     this.powerupsEnabled = Boolean(snap.powerupsEnabled);
     this.skillsEnabled = snap.skillsEnabled ?? false;
+    this.enabledSkills = {
+      ...createDefaultEnabledSkills(),
+      ...(snap.enabledSkills ?? {}),
+    };
     this.underdogMode = Boolean(snap.underdogMode);
     this.rebalance1v1 = Boolean(snap.rebalance1v1);
     this.activeModifiers = snap.activeModifiers ? [...snap.activeModifiers] : [];

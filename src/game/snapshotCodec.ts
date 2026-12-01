@@ -41,6 +41,7 @@ const BUSH_STATES: readonly BushSegment['state'][] = [
 
 const POWERUP_KINDS: readonly PowerupKind[] = ['heal', 'gigantism', 'dwarfism'];
 const SIZE_BUFFS: readonly SizeBuffKind[] = ['none', 'gigantism', 'dwarfism'];
+const SKILL_KEYS: readonly SkillKey[] = ['stealth', 'ice_block', 'root_orb', 'blink'];
 
 type UpgradeTuple = [number, number, number, number, number, number];
 type SacrificeTuple = [number, number, number];
@@ -72,6 +73,7 @@ interface PackedMeta {
   me: number;
   pe?: number;
   se: number;
+  es?: number;
   ud: number;
   r1v1?: number;
   am: RoundModifier[];
@@ -206,6 +208,14 @@ export class SnapshotPacker {
       ];
     });
 
+    let esMask = 0;
+    for (let i = 0; i < SKILL_KEYS.length; i++) {
+      const sk = SKILL_KEYS[i];
+      if (snap.enabledSkills?.[sk] ?? true) {
+        esMask |= 1 << i;
+      }
+    }
+
     const meta: PackedMeta = {
       gm: snap.gameMode,
       mp: snap.maxPlayers,
@@ -213,6 +223,7 @@ export class SnapshotPacker {
       me: snap.modifiersEnabled ? 1 : 0,
       pe: snap.powerupsEnabled ? 1 : 0,
       se: snap.skillsEnabled ? 1 : 0,
+      es: esMask,
       ud: snap.underdogMode ? 1 : 0,
       r1v1: snap.rebalance1v1 ? 1 : 0,
       am: snap.activeModifiers,
@@ -693,6 +704,14 @@ export class SnapshotUnpacker {
       };
     }
 
+    const esMask = typeof meta.es === 'number' ? meta.es : 0b1111;
+    const enabledSkills: Record<SkillKey, boolean> = {
+      stealth: (esMask & 1) !== 0,
+      ice_block: (esMask & 2) !== 0,
+      root_orb: (esMask & 4) !== 0,
+      blink: (esMask & 8) !== 0,
+    };
+
     const fl = pk.fl ?? 0;
     return {
       tick: pk.t,
@@ -704,6 +723,7 @@ export class SnapshotUnpacker {
       modifiersEnabled: meta.me === 1,
       powerupsEnabled: meta.pe === 1,
       skillsEnabled: meta.se === 1,
+      enabledSkills,
       underdogMode: meta.ud === 1,
       rebalance1v1: meta.r1v1 === 1,
       activeModifiers: meta.am,

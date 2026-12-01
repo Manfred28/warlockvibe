@@ -2,9 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Check, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import {
   ALL_POWERUP_KINDS,
+  ALL_SKILL_KEYS,
   ALL_TOGGLEABLE_MODIFIERS,
   MODIFIER_META,
   POWERUP_META,
+  SKILL_DEFS,
 } from '../game/constants';
 import {
   cloneMatchOptions,
@@ -16,7 +18,7 @@ import {
   sanitizePresetName,
   saveModifierPresets,
 } from '../game/profile';
-import { MatchOptions, PowerupKind, ToggleableModifier } from '../game/types';
+import { MatchOptions, PowerupKind, SkillKey, ToggleableModifier } from '../game/types';
 
 interface ArenaRulesPanelProps {
   matchOptions: MatchOptions;
@@ -70,6 +72,9 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
         enabledPowerups: patch.enabledPowerups
           ? { ...matchOptions.enabledPowerups, ...patch.enabledPowerups }
           : { ...matchOptions.enabledPowerups },
+        enabledSkills: patch.enabledSkills
+          ? { ...matchOptions.enabledSkills, ...patch.enabledSkills }
+          : { ...matchOptions.enabledSkills },
       })
     );
   };
@@ -88,6 +93,15 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
       enabledPowerups: {
         ...matchOptions.enabledPowerups,
         [kind]: !matchOptions.enabledPowerups[kind],
+      },
+    });
+  };
+
+  const toggleSkillKey = (skill: SkillKey) => {
+    updateOptions({
+      enabledSkills: {
+        ...matchOptions.enabledSkills,
+        [skill]: !matchOptions.enabledSkills[skill],
       },
     });
   };
@@ -154,11 +168,15 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
   const enabledPowerupCount = ALL_POWERUP_KINDS.filter(
     (k) => matchOptions.enabledPowerups[k]
   ).length;
+  const enabledSkillCount = ALL_SKILL_KEYS.filter(
+    (s) => matchOptions.enabledSkills[s]
+  ).length;
 
   // Read-only Guest summary (unboxed inline typography, zero pills)
   if (readOnly) {
     const activeMods = ALL_TOGGLEABLE_MODIFIERS.filter((m) => matchOptions.enabledModifiers[m]);
     const activePups = ALL_POWERUP_KINDS.filter((k) => matchOptions.enabledPowerups[k]);
+    const activeSkills = SKILL_DEFS.filter((s) => matchOptions.enabledSkills[s.key]);
     return (
       <div className="space-y-1.5 text-xs">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono-num">
@@ -183,6 +201,15 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
             1v1 Rebalance: {matchOptions.rebalance1v1 ? 'ON' : 'OFF'}
           </span>
         </div>
+
+        {matchOptions.skillsEnabled && (
+          <div className="text-[11px] text-[#b2a69c]">
+            <span className="text-purple-300/80">Skills: </span>
+            {activeSkills.length > 0
+              ? activeSkills.map((s) => s.shortLabel).join(' · ')
+              : 'None enabled'}
+          </div>
+        )}
 
         {matchOptions.powerupsEnabled && (
           <div className="text-[11px] text-[#b2a69c]">
@@ -319,23 +346,7 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
       </div>
 
       {/* Gameplay Rules */}
-      <div className="grid grid-cols-3 gap-2">
-        <button
-          type="button"
-          onClick={() => updateOptions({ skillsEnabled: !matchOptions.skillsEnabled })}
-          title="Each player picks 1 locked utility skill at match start (Stealth, Ice Block, Root Orb, Blink)"
-          className={`px-2.5 py-2 text-xs font-semibold rounded-md border transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
-            matchOptions.skillsEnabled
-              ? 'bg-purple-600/20 border-purple-400/70 text-purple-200'
-              : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
-          }`}
-        >
-          <span className="truncate">Skills</span>
-          <span className="font-mono-num text-[10px] shrink-0">
-            {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
-          </span>
-        </button>
-
+      <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => updateOptions({ underdogMode: !matchOptions.underdogMode })}
@@ -346,7 +357,7 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
               : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
           }`}
         >
-          <span className="truncate">Underdog</span>
+          <span className="truncate">Underdog Mode</span>
           <span className="font-mono-num text-[10px] shrink-0">
             {matchOptions.underdogMode ? 'ON' : 'OFF'}
           </span>
@@ -362,7 +373,7 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
               : 'bg-[#0d0a10] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
           }`}
         >
-          <span className="truncate">1v1 Rules</span>
+          <span className="truncate">1v1 Rebalance</span>
           <span className="font-mono-num text-[10px] shrink-0">
             {matchOptions.rebalance1v1 ? 'ON' : 'OFF'}
           </span>
@@ -375,6 +386,72 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
           1v1 Active · -30% Map Size · -30% Base CDs · -20% Reflect Duration · 0g/Kill
         </div>
       )}
+
+      {/* Separate Category: Warlock Skills */}
+      <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#e6dbd0]">Warlock Skills</div>
+            <div className="text-[10px] text-[#8f8278]">
+              Pick 1 locked Q/R utility skill at match start (auto-locks if only 1 enabled)
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => updateOptions({ skillsEnabled: !matchOptions.skillsEnabled })}
+            title="Enable selectable match-locked utility skills (Stealth, Ice Block, Root Orb, Blink)"
+            className={`px-2.5 py-1 text-[11px] font-semibold font-mono-num rounded border transition-colors cursor-pointer shrink-0 ${
+              matchOptions.skillsEnabled
+                ? 'bg-purple-600/25 border-purple-400/70 text-purple-200'
+                : 'bg-[#141017] border-[#2d2321] text-[#8f8278] hover:text-[#d6cabe]'
+            }`}
+          >
+            {matchOptions.skillsEnabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        {matchOptions.skillsEnabled && (
+          <div className="pt-1.5 border-t border-[#241c1b] space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] text-[#8f8278]">
+              <span>
+                Available Skills ({enabledSkillCount}/{ALL_SKILL_KEYS.length} enabled)
+              </span>
+              {enabledSkillCount === 0 && (
+                <span className="text-amber-400">Enable at least 1 skill</span>
+              )}
+            </div>
+            <div className={`grid gap-1.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+              {SKILL_DEFS.map((def) => {
+                const active = matchOptions.enabledSkills[def.key];
+                return (
+                  <button
+                    key={def.key}
+                    type="button"
+                    title={`${def.name} (${def.cooldown.toFixed(1)}s CD) — ${def.summary}`}
+                    onClick={() => toggleSkillKey(def.key)}
+                    className={`px-2 py-1.5 text-[11px] font-semibold rounded border transition-colors flex items-center justify-between gap-1 cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-[#1b1520] text-[#f5efe6]'
+                        : 'bg-[#0b080d] border-[#241c1b] text-[#6d625a] hover:text-[#a5988d]'
+                    }`}
+                    style={{
+                      borderColor: active ? `${def.accent}88` : undefined,
+                    }}
+                  >
+                    <span className="truncate">{def.shortLabel}</span>
+                    <span
+                      className="font-mono-num text-[9px] shrink-0"
+                      style={{ color: active ? def.accent : undefined }}
+                    >
+                      {active ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Separate Category: Powerups */}
       <div className="bg-[#0d0a10] border border-[#2d2321] rounded-md p-2.5 space-y-2">

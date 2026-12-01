@@ -887,6 +887,10 @@ export class P2PNetworkManager {
         ...this.matchOptions.enabledPowerups,
         ...(opts.enabledPowerups ?? {}),
       },
+      enabledSkills: {
+        ...this.matchOptions.enabledSkills,
+        ...(opts.enabledSkills ?? {}),
+      },
     });
     this.broadcastLobby(false);
   }
@@ -1182,6 +1186,7 @@ export class P2PNetworkManager {
         ...this.matchOptions,
         enabledModifiers: { ...this.matchOptions.enabledModifiers },
         enabledPowerups: { ...this.matchOptions.enabledPowerups },
+        enabledSkills: { ...this.matchOptions.enabledSkills },
       },
       hostId: this.isHost ? this.localId : this.hostId,
       hostCreatedAt: this.createdAt,
@@ -1203,6 +1208,7 @@ export class P2PNetworkManager {
         ...this.matchOptions,
         enabledModifiers: { ...this.matchOptions.enabledModifiers },
         enabledPowerups: { ...this.matchOptions.enabledPowerups },
+        enabledSkills: { ...this.matchOptions.enabledSkills },
       },
       hostId: this.isHost ? this.localId : this.hostId,
       hostCreatedAt: this.createdAt,

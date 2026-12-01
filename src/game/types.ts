@@ -56,6 +56,7 @@ export interface MatchOptions {
   powerupsEnabled: boolean;
   enabledPowerups: Record<PowerupKind, boolean>;
   skillsEnabled: boolean;
+  enabledSkills: Record<SkillKey, boolean>;
   underdogMode: boolean;
   rebalance1v1: boolean;
 }
@@ -375,6 +376,7 @@ export interface NetworkSnapshot {
   modifiersEnabled: boolean;
   powerupsEnabled: boolean;
   skillsEnabled: boolean;
+  enabledSkills: Record<SkillKey, boolean>;
   underdogMode: boolean;
   rebalance1v1: boolean;
   activeModifiers: RoundModifier[];

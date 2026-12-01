@@ -7,6 +7,7 @@ interface SkillSelectOverlayProps {
   skillSelectTimer: number;
   players: PlayerState[];
   localPlayerId: string;
+  enabledSkills: Record<SkillKey, boolean>;
   onSelectSkill: (skill: SkillKey) => void;
 }
 
@@ -21,14 +22,26 @@ export const SkillSelectOverlay: React.FC<SkillSelectOverlayProps> = ({
   skillSelectTimer,
   players,
   localPlayerId,
+  enabledSkills,
   onSelectSkill,
 }) => {
+  const availableDefs = SKILL_DEFS.filter((s) => enabledSkills[s.key] ?? true);
+  const displayDefs = availableDefs.length > 0 ? availableDefs : SKILL_DEFS;
+  const defaultKey: SkillKey =
+    displayDefs.find((s) => s.key === 'blink')?.key ?? displayDefs[0].key;
+
   const local = players.find((p) => p.id === localPlayerId);
-  const [hoveredOrChosen, setHoveredOrChosen] = useState<SkillKey>('blink');
+  const [hoveredOrChosen, setHoveredOrChosen] = useState<SkillKey>(defaultKey);
 
   const isLocked = Boolean(local?.skillLocked && local?.skill);
-  const activeKey: SkillKey = isLocked && local?.skill ? local.skill : hoveredOrChosen;
-  const activeDef = SKILL_DEFS.find((s) => s.key === activeKey) ?? SKILL_DEFS[0];
+  const chosenStillAvailable = displayDefs.some((s) => s.key === hoveredOrChosen);
+  const activeKey: SkillKey =
+    isLocked && local?.skill
+      ? local.skill
+      : chosenStillAvailable
+        ? hoveredOrChosen
+        : defaultKey;
+  const activeDef = displayDefs.find((s) => s.key === activeKey) ?? displayDefs[0];
 
   const handleConfirm = () => {
     if (isLocked) return;
@@ -58,9 +71,9 @@ export const SkillSelectOverlay: React.FC<SkillSelectOverlayProps> = ({
           </div>
         </div>
 
-        {/* 4 Skill Cards */}
+        {/* Enabled Skill Cards */}
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {SKILL_DEFS.map((def) => {
+          {displayDefs.map((def) => {
             const isSelected = activeKey === def.key;
             const lockedThis = isLocked && local?.skill === def.key;
             return (

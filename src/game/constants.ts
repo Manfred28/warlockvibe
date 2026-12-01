@@ -214,6 +214,7 @@ export const ALL_TOGGLEABLE_MODIFIERS: ToggleableModifier[] = [
 ];
 
 export const ALL_POWERUP_KINDS: PowerupKind[] = ['heal', 'gigantism', 'dwarfism'];
+export const ALL_SKILL_KEYS: SkillKey[] = ['stealth', 'ice_block', 'root_orb', 'blink'];
 
 export const POWERUP_META: Record<
   PowerupKind,
@@ -258,6 +259,15 @@ export function createDefaultEnabledPowerups(): Record<PowerupKind, boolean> {
   };
 }
 
+export function createDefaultEnabledSkills(): Record<SkillKey, boolean> {
+  return {
+    stealth: true,
+    ice_block: true,
+    root_orb: true,
+    blink: true,
+  };
+}
+
 export function createDefaultMatchOptions(): MatchOptions {
   return {
     modifiersEnabled: false,
@@ -266,6 +276,7 @@ export function createDefaultMatchOptions(): MatchOptions {
     powerupsEnabled: false,
     enabledPowerups: createDefaultEnabledPowerups(),
     skillsEnabled: false,
+    enabledSkills: createDefaultEnabledSkills(),
     underdogMode: false,
     rebalance1v1: false,
   };
@@ -285,6 +296,14 @@ export function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions
       }
     }
   }
+  const enabledSkills = createDefaultEnabledSkills();
+  if (raw?.enabledSkills) {
+    for (const sk of ALL_SKILL_KEYS) {
+      if (typeof raw.enabledSkills[sk] === 'boolean') {
+        enabledSkills[sk] = raw.enabledSkills[sk];
+      }
+    }
+  }
   return {
     modifiersEnabled: raw?.modifiersEnabled ?? defaults.modifiersEnabled,
     modifierChance: chance,
@@ -295,6 +314,7 @@ export function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions
       ...(raw?.enabledPowerups ?? {}),
     },
     skillsEnabled: raw?.skillsEnabled ?? defaults.skillsEnabled,
+    enabledSkills,
     underdogMode: raw?.underdogMode ?? defaults.underdogMode,
     rebalance1v1: raw?.rebalance1v1 ?? defaults.rebalance1v1,
   };
