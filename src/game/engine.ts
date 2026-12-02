@@ -37,24 +37,34 @@ import {
   FELHOUND_ARENA_RADIUS,
   FELHOUND_BASE_SPEED,
   FELHOUND_BASE_SPEED_PER_SEC,
+  FELHOUND_BITE_CLOSE_CONE,
   FELHOUND_BITE_HIT_INSET,
   FELHOUND_BITE_LUNGE_DURATION,
   FELHOUND_BITE_LUNGE_SPEED,
   FELHOUND_BITE_RECOVER,
   FELHOUND_BITE_TRIGGER_CONE,
+  FELHOUND_BITE_TRIGGER_MARGIN,
   FELHOUND_BITE_WINDUP,
   FELHOUND_BITE_WINDUP_SPEED_MULT,
   FELHOUND_CONFUSE_DURATION,
   FELHOUND_FOCUS_ACCEL,
   FELHOUND_FOCUS_RAMP_CAP,
   FELHOUND_FOCUS_RAMP_PER_SEC,
+  FELHOUND_HEAD_OFFSET,
+  FELHOUND_HEAD_RADIUS,
+  FELHOUND_HOLD_ESCALATION_DELAY,
+  FELHOUND_HOLD_SPEED_MAX_BONUS,
+  FELHOUND_HOLD_SPEED_PER_SEC,
+  FELHOUND_HOLD_TURN_RATE_MAX_BONUS,
+  FELHOUND_HOLD_TURN_RATE_PER_SEC,
   FELHOUND_ICE_BASE_KB,
   FELHOUND_ICE_RAM_CD,
   FELHOUND_MAX_BASE_SPEED,
   FELHOUND_MAX_SPEED,
+  FELHOUND_MIN_ARENA_RADIUS_RATIO,
   FELHOUND_RADIUS,
-  FELHOUND_RETARGET_PAUSE,
   FELHOUND_ROOT_SLOW_MULT,
+  FELHOUND_SHRINK_DURATION,
   FELHOUND_TURN_RATE,
   FELHOUND_TURN_SPEED_MIN_MULT,
   FIREBALL_BASE_RADIUS,
@@ -1546,13 +1556,10 @@ export class WarlockEngine {
     return a;
   }
 
-  private resetFelhoundOnPass(fel: FelhoundEntity, newTargetId: string | null): void {
+  private retargetFelhoundOnPass(fel: FelhoundEntity, newTargetId: string | null): void {
     fel.targetPlayerId = newTargetId;
-    fel.speed = fel.baseSpeed;
-    fel.focusTime = 0;
-    fel.decayTimer = FELHOUND_RETARGET_PAUSE;
-    fel.vx = 0;
-    fel.vy = 0;
+    fel.focusTime = 0; // Resets per-holder turn-rate escalation; speed buildup is preserved until a kill
+    fel.decayTimer = 0;
     if (fel.biteState === 'windup') {
       fel.biteState = 'chase';
       fel.biteTimer = 0;
@@ -1568,6 +1575,45 @@ export class WarlockEngine {
     });
   }
 
+  private resetFelhoundOnKill(fel: FelhoundEntity, newTargetId?: string | null): void {
+    fel.speed = fel.baseSpeed;
+    fel.focusTime = 0;
+    fel.angerLevel = 0;
+    fel.biteState = 'chase';
+    fel.biteTimer = 0;
+    fel.decayTimer = 0;
+    if (newTargetId !== undefined) {
+      fel.targetPlayerId = newTargetId;
+      this.shockwaves.push({
+        x: fel.x,
+        y: fel.y,
+        radius: fel.radius * 0.8,
+        maxRadius: fel.radius * 2.1,
+        color: '#fde047',
+        lineWidth: 2.4,
+        alpha: 0.78,
+      });
+    }
+  }
+
+  private getFelhoundEffectiveTurnRate(fel: FelhoundEntity): number {
+    const overtime = Math.max(0, fel.focusTime - FELHOUND_HOLD_ESCALATION_DELAY);
+    const holdTurnBonus = Math.min(
+      FELHOUND_HOLD_TURN_RATE_MAX_BONUS,
+      overtime * FELHOUND_HOLD_TURN_RATE_PER_SEC
+    );
+    return FELHOUND_TURN_RATE + holdTurnBonus;
+  }
+
+  private getFelhoundEffectiveMaxSpeed(fel: FelhoundEntity, extraBonus = 0): number {
+    const overtime = Math.max(0, fel.focusTime - FELHOUND_HOLD_ESCALATION_DELAY);
+    const holdSpeedBonus = Math.min(
+      FELHOUND_HOLD_SPEED_MAX_BONUS,
+      overtime * FELHOUND_HOLD_SPEED_PER_SEC
+    );
+    return fel.maxSpeed + holdSpeedBonus + extraBonus;
+  }
+
   private findBiteTriggerTarget(
     fel: FelhoundEntity,
     preferredId: string | null
@@ -1575,22 +1621,69 @@ export class WarlockEngine {
     let bestTarget: PlayerState | null = null;
     let bestScore = Infinity;
     for (const p of this.players) {
-      if (!p.alive || p.invulnTimer > 0 || p.dashInvulnTimer > 0 || p.iceBlockTimer > 0) continue;
+      if (!p.alive || p.invulnTimer > 0 || p.iceBlockTimer > 0) continue;
       const dx = p.x - fel.x;
       const dy = p.y - fel.y;
       const dist = Math.hypot(dx, dy);
-      const triggerDist = fel.radius + p.radius + 1; // ~46px for standard players
+      const triggerDist = fel.radius + p.radius + FELHOUND_BITE_TRIGGER_MARGIN; // ~115px for standard players
       if (dist > triggerDist) continue;
+      const closeDist = fel.radius + p.radius + 18;
+      const maxCone = dist <= closeDist ? FELHOUND_BITE_CLOSE_CONE : FELHOUND_BITE_TRIGGER_CONE;
       const angleToPlayer = Math.atan2(dy, dx);
       const angleDiff = Math.abs(this.normalizeAngleDiff(angleToPlayer - fel.angle));
-      if (angleDiff > FELHOUND_BITE_TRIGGER_CONE) continue;
-      const score = dist - (p.id === preferredId ? 14 : 0);
+      if (angleDiff > maxCone) continue;
+      const score = dist - (p.id === preferredId ? 24 : 0);
       if (score < bestScore) {
         bestScore = score;
         bestTarget = p;
       }
     }
     return bestTarget;
+  }
+
+  private isHittingFelhoundHead(
+    fel: FelhoundEntity,
+    p: PlayerState,
+    sampleX = fel.x,
+    sampleY = fel.y
+  ): boolean {
+    const headX = sampleX + Math.cos(fel.angle) * FELHOUND_HEAD_OFFSET;
+    const headY = sampleY + Math.sin(fel.angle) * FELHOUND_HEAD_OFFSET;
+    const hitDist = FELHOUND_HEAD_RADIUS + p.radius - 3;
+    return Math.hypot(p.x - headX, p.y - headY) <= hitDist;
+  }
+
+  private devourPlayerInWarlock(p: PlayerState, fel: FelhoundEntity, ball: HotPotatoBall): void {
+    const wasHolder = ball.holderId === p.id;
+    fel.chompTimer = 0.45;
+    fel.biteState = 'chase';
+    fel.biteTimer = 0;
+    this.hitstopTimer = 0.065;
+    this.spawnFloatingText(p.x, p.y - 34, 'DEVOURED!', '#f472b6', 1.3);
+    this.handlePlayerDeath(p, p.lastDamagedBy, false);
+
+    if (!p.alive) {
+      if (wasHolder) {
+        const remaining = this.players.filter((pl) => pl.alive);
+        if (remaining.length > 0) {
+          const nextHolder = remaining[Math.floor(Math.random() * remaining.length)];
+          ball.holderId = nextHolder.id;
+          ball.lastThrowerId = null;
+          ball.throwGraceTimer = 0;
+          ball.vx = 0;
+          ball.vy = 0;
+          nextHolder.invulnTimer = Math.max(nextHolder.invulnTimer, 0.85);
+          nextHolder.fireballCd = nextHolder.fireballMaxCd;
+          this.resetFelhoundOnKill(fel, nextHolder.id);
+          this.pushKillFeed(`${nextHolder.name} has the Ball!`, '#fde047');
+        } else {
+          ball.holderId = null;
+          this.resetFelhoundOnKill(fel);
+        }
+      } else {
+        this.resetFelhoundOnKill(fel);
+      }
+    }
   }
 
   private beginFelhoundBiteWindup(fel: FelhoundEntity, target: PlayerState): void {
@@ -1750,7 +1843,7 @@ export class WarlockEngine {
               p.lastDamagedTimer = LAST_HIT_CREDIT_WINDOW;
             }
             if (switchedTarget) {
-              this.resetFelhoundOnPass(fel, p.id);
+              this.retargetFelhoundOnPass(fel, p.id);
             } else {
               fel.targetPlayerId = p.id;
             }
@@ -1788,14 +1881,20 @@ export class WarlockEngine {
       : null;
 
     if (targetHolder && fel.targetPlayerId !== targetHolder.id) {
-      this.resetFelhoundOnPass(fel, targetHolder.id);
+      this.retargetFelhoundOnPass(fel, targetHolder.id);
+    }
+
+    // Hot-potato hold timer always ticks while the same warlock holds the ball (resets turn-rate escalation on pass)
+    if (targetHolder && fel.decayTimer <= 0 && fel.confusedTimer <= 0) {
+      fel.focusTime += dt;
     }
 
     // Ice Block on ball holder enrages the Felhound!
     const holderFrozen = Boolean(targetHolder && targetHolder.iceBlockTimer > 0);
     if (holderFrozen) {
       fel.angerLevel = Math.min(4.0, fel.angerLevel + dt * 1.45);
-      fel.speed = Math.min(fel.maxSpeed + 60, fel.speed + 70 * dt);
+      const enrageCap = Math.max(fel.speed, this.getFelhoundEffectiveMaxSpeed(fel, 60));
+      fel.speed = Math.min(enrageCap, fel.speed + 70 * dt);
     } else {
       fel.angerLevel = Math.max(0, fel.angerLevel - dt * 0.65);
     }
@@ -1819,7 +1918,7 @@ export class WarlockEngine {
     } else if (fel.biteState === 'windup') {
       fel.biteTimer = Math.max(0, fel.biteTimer - dt);
       fel.angle = fel.biteAngle;
-      const windupSpd = Math.max(95, fel.speed * FELHOUND_BITE_WINDUP_SPEED_MULT) * slowMult;
+      const windupSpd = Math.max(105, fel.speed * FELHOUND_BITE_WINDUP_SPEED_MULT) * slowMult;
       fel.vx = Math.cos(fel.biteAngle) * windupSpd;
       fel.vy = Math.sin(fel.biteAngle) * windupSpd;
       if (fel.biteTimer <= 0) {
@@ -1851,9 +1950,9 @@ export class WarlockEngine {
         fel.biteState = 'chase';
       }
     } else if (fel.decayTimer > 0) {
-      // Pass retarget pause: drops immediately to base speed and pauses movement while turning toward new target
+      // Pass retarget pause: pauses movement while turning toward new target without resetting speed buildup
       fel.decayTimer = Math.max(0, fel.decayTimer - dt);
-      fel.speed = fel.baseSpeed;
+      fel.speed = Math.max(fel.speed, fel.baseSpeed);
       const angleDiff = this.normalizeAngleDiff(desiredAngle - fel.angle);
       const maxTurn = FELHOUND_TURN_RATE * dt;
       fel.angle =
@@ -1863,9 +1962,9 @@ export class WarlockEngine {
       fel.vx = 0;
       fel.vy = 0;
     } else {
-      // Fixed turn rate (no speed/distance bonuses) + WC3 turn-before-run speed multiplier
+      // Fixed base turn rate + hold-time escalation (past 3s) + WC3 turn-before-run speed multiplier
       const angleDiff = this.normalizeAngleDiff(desiredAngle - fel.angle);
-      const maxTurn = FELHOUND_TURN_RATE * dt;
+      const maxTurn = this.getFelhoundEffectiveTurnRate(fel) * dt;
       if (Math.abs(angleDiff) <= maxTurn) {
         fel.angle = desiredAngle;
       } else {
@@ -1876,13 +1975,19 @@ export class WarlockEngine {
       const cosErr = Math.cos(angleError);
       const turnSpeedMult = Math.max(FELHOUND_TURN_SPEED_MIN_MULT, cosErr);
 
-      if (targetHolder && cosErr > 0.25) {
-        fel.focusTime += dt;
+      if (targetHolder) {
         const focusAccel =
           FELHOUND_FOCUS_ACCEL +
           Math.min(FELHOUND_FOCUS_RAMP_CAP, fel.focusTime * FELHOUND_FOCUS_RAMP_PER_SEC);
-        const maxSpdCap = fel.maxSpeed + fel.angerLevel * 15;
-        fel.speed = Math.min(maxSpdCap, Math.max(fel.baseSpeed, fel.speed + focusAccel * dt));
+        const accelFactor = cosErr > 0.25 ? 1.0 : 0.55;
+        const maxSpdCap = Math.max(
+          fel.speed,
+          this.getFelhoundEffectiveMaxSpeed(fel, fel.angerLevel * 15)
+        );
+        fel.speed = Math.min(
+          maxSpdCap,
+          Math.max(fel.baseSpeed, fel.speed + focusAccel * accelFactor * dt)
+        );
       } else {
         fel.speed = Math.max(fel.baseSpeed, fel.speed);
       }
@@ -1892,6 +1997,8 @@ export class WarlockEngine {
       fel.vy = Math.sin(fel.angle) * moveSpd;
     }
 
+    const prevFelX = fel.x;
+    const prevFelY = fel.y;
     fel.x += fel.vx * dt;
     fel.y += fel.vy * dt;
     fel.stridePhase += dt * (Math.hypot(fel.vx, fel.vy) / 26);
@@ -1977,7 +2084,7 @@ export class WarlockEngine {
       }
     }
 
-    // Bite trigger check during chase (replaces instant touch-kill!)
+    // Charge trigger check during chase
     if (fel.biteState === 'chase' && fel.decayTimer <= 0 && fel.confusedTimer <= 0) {
       const biteTarget = this.findBiteTriggerTarget(fel, ball.holderId);
       if (biteTarget) {
@@ -1985,60 +2092,46 @@ export class WarlockEngine {
       }
     }
 
-    // Bite hit check strictly during the lunge strike!
+    // Devour check: anyone hitting the Felhound's head dies in ANY state; lunge also sweeps forward strike zone!
+    const midFelX = (prevFelX + fel.x) * 0.5;
+    const midFelY = (prevFelY + fel.y) * 0.5;
     if (fel.biteState === 'lunge') {
       let devouredAny = false;
       const lungeDirX = Math.cos(fel.biteAngle);
       const lungeDirY = Math.sin(fel.biteAngle);
       for (const p of this.players) {
-        if (!p.alive || p.invulnTimer > 0 || p.dashInvulnTimer > 0 || p.iceBlockTimer > 0) continue;
+        if (!p.alive || p.invulnTimer > 0 || p.iceBlockTimer > 0) continue;
+        const headHit =
+          this.isHittingFelhoundHead(fel, p) ||
+          this.isHittingFelhoundHead(fel, p, midFelX, midFelY);
         const dx = p.x - fel.x;
         const dy = p.y - fel.y;
         const distToPlayer = Math.hypot(dx, dy);
         const biteHitDist = fel.radius + p.radius - FELHOUND_BITE_HIT_INSET;
-        if (distToPlayer > biteHitDist) continue;
         const forwardDot = dx * lungeDirX + dy * lungeDirY;
-        if (forwardDot < -8) continue;
+        const lungeHit = distToPlayer <= biteHitDist && forwardDot >= -8;
+        if (!headHit && !lungeHit) continue;
 
-        // Devour warlock! Uses handlePlayerDeath so Lv 3 Vitality revive & kill credit still work!
         devouredAny = true;
-        const wasHolder = ball.holderId === p.id;
-        fel.chompTimer = 0.45;
-        fel.biteState = 'chase';
-        fel.biteTimer = 0;
-        this.hitstopTimer = 0.065;
-        this.spawnFloatingText(p.x, p.y - 34, 'DEVOURED!', '#f472b6', 1.3);
-        this.handlePlayerDeath(p, p.lastDamagedBy, false);
-
-        if (!p.alive && wasHolder) {
-          const remaining = this.players.filter((pl) => pl.alive);
-          if (remaining.length > 0) {
-            const nextHolder = remaining[Math.floor(Math.random() * remaining.length)];
-            ball.holderId = nextHolder.id;
-            ball.lastThrowerId = null;
-            ball.throwGraceTimer = 0;
-            ball.vx = 0;
-            ball.vy = 0;
-            nextHolder.invulnTimer = Math.max(nextHolder.invulnTimer, 0.85);
-            nextHolder.fireballCd = nextHolder.fireballMaxCd;
-            fel.angerLevel = 0;
-            this.resetFelhoundOnPass(fel, nextHolder.id);
-            this.pushKillFeed(`${nextHolder.name} has the Ball!`, '#fde047');
-          } else {
-            ball.holderId = null;
-          }
-        }
+        this.devourPlayerInWarlock(p, fel, ball);
         break;
       }
 
       if (!devouredAny && fel.biteTimer <= 0) {
-        // Missed lunge -> short recovery & drop back to base speed!
+        // Missed lunge -> short recovery pause (speed buildup only resets on kills!)
         fel.biteState = 'recover';
         fel.biteTimer = FELHOUND_BITE_RECOVER;
-        fel.speed = fel.baseSpeed;
-        fel.focusTime = 0;
         this.spawnBurst(fel.x, fel.y, 10, '#d8b4fe', 135, 2.8);
         this.spawnFloatingText(fel.x, fel.y - 30, 'WHIFF!', '#d8b4fe', 0.95);
+      }
+    } else {
+      // Anyone running into the Felhound's head/jaws still dies!
+      for (const p of this.players) {
+        if (!p.alive || p.invulnTimer > 0 || p.iceBlockTimer > 0) continue;
+        if (this.isHittingFelhoundHead(fel, p)) {
+          this.devourPlayerInWarlock(p, fel, ball);
+          break;
+        }
       }
     }
   }
@@ -2713,15 +2806,11 @@ export class WarlockEngine {
       p.dashDirY = dy;
       const dashDur = DASH_DURATION_BY_LEVEL[p.upgrades.dashCooldown] * esc.dashDistMult;
       p.dashTimer = dashDur;
-      // Lv 3 Flame Step OR Escalation Phase Dash grants full invuln (with linger);
-      // Felhound Hunt modifier also grants basic dash invuln frames for dodging bites.
-      const hasFelhoundDashInvuln = this.hasModifier('felhound_arena');
+      // Lv 3 Flame Step OR Escalation Phase Dash grants invuln against spells/hazards (never basic Felhound dash invuln)
       p.dashInvulnTimer =
         p.upgrades.dashCooldown >= 3 || esc.phaseDash
           ? Math.min(DASH_INVULN_MAX_DURATION, dashDur + esc.phaseDashLinger)
-          : hasFelhoundDashInvuln
-            ? dashDur
-            : 0;
+          : 0;
       p.dashCd = p.dashMaxCd;
       p.vx = dx * DASH_SPEED;
       p.vy = dy * DASH_SPEED;
@@ -3999,6 +4088,9 @@ export class WarlockEngine {
     victim.alive = false;
     victim.hp = 0;
     victim.deathTime = this.roundTimer;
+    if (this.felhound) {
+      this.resetFelhoundOnKill(this.felhound);
+    }
     this.emitSound('death');
     this.triggerShake(13);
     this.spawnBurst(victim.x, victim.y, 34, victim.color, 300, 4.8);
@@ -4214,7 +4306,12 @@ export class WarlockEngine {
 
     this.felhoundElapsed += dt;
 
-    // 1. Step alive contender Warlocks (NO LAVA, solid stone perimeter)
+    // Gradually shrink the stone ring so infinite circling runs out of room
+    const minFelArenaR = Math.round(this.arenaMaxRadius * FELHOUND_MIN_ARENA_RADIUS_RATIO);
+    const shrinkFrac = Math.min(1, this.felhoundElapsed / FELHOUND_SHRINK_DURATION);
+    this.arenaRadius = this.arenaMaxRadius - (this.arenaMaxRadius - minFelArenaR) * shrinkFrac;
+
+    // 1. Step alive contender Warlocks (NO LAVA, slowly shrinking solid stone perimeter)
     for (const p of this.players) {
       if (!p.alive) continue;
       const input = this.getPlayerInput(p, dt);
@@ -4236,7 +4333,7 @@ export class WarlockEngine {
       // No Reflect Shield in standalone Hungry Hungry Felhound mode!
       p.shieldTimer = 0;
 
-      // Dash for kiting escapes (with invulnerability frames during dash)
+      // Dash for kiting escapes (no dash invulnerability)
       if (input.dash && p.dashCd <= 0 && p.dashTimer <= 0) {
         let dx = input.moveX;
         let dy = input.moveY;
@@ -4252,12 +4349,12 @@ export class WarlockEngine {
         p.dashDirY = dy;
         const dashDur = DASH_DURATION_BY_LEVEL[p.upgrades.dashCooldown];
         p.dashTimer = dashDur;
-        p.dashInvulnTimer = dashDur;
+        p.dashInvulnTimer = 0;
         p.dashCd = p.dashMaxCd;
         p.vx = dx * DASH_SPEED;
         p.vy = dy * DASH_SPEED;
         this.emitSound('dash');
-        this.spawnBurst(p.x, p.y, 12, '#67e8f9', 175, 3.4);
+        this.spawnBurst(p.x, p.y, 10, p.accentColor, 175, 3.4);
       }
 
       if (p.dashTimer > 0) {
@@ -4268,7 +4365,6 @@ export class WarlockEngine {
           p.afterimages.push({ x: p.x, y: p.y, alpha: 0.55 });
         }
         if (p.dashTimer === 0) {
-          p.dashInvulnTimer = 0;
           p.vx *= 0.45;
           p.vy *= 0.45;
         }
@@ -4298,8 +4394,8 @@ export class WarlockEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
 
-      // Solid circular arena wall (NO LAVA!)
-      const maxR = this.arenaMaxRadius - p.radius - 4;
+      // Solid circular arena wall (NO LAVA, shrinks slowly over the round!)
+      const maxR = this.arenaRadius - p.radius - 4;
       const dist = Math.hypot(p.x, p.y);
       if (dist > maxR) {
         const nx = p.x / dist;
@@ -4402,8 +4498,8 @@ export class WarlockEngine {
         }
       }
 
-      // Bounce off arena rim
-      const maxBallR = this.arenaMaxRadius - ball.radius - 4;
+      // Bounce off shrinking arena rim
+      const maxBallR = this.arenaRadius - ball.radius - 4;
       const bDist = Math.hypot(ball.x, ball.y);
       if (bDist > maxBallR) {
         const nx = ball.x / bDist;
@@ -4433,7 +4529,7 @@ export class WarlockEngine {
           ball.speed = 0;
           p.fireballCd = BALL_PASS_COOLDOWN;
           if (switchedTarget) {
-            this.resetFelhoundOnPass(fel, p.id);
+            this.retargetFelhoundOnPass(fel, p.id);
           } else {
             fel.targetPlayerId = p.id;
           }
@@ -4461,7 +4557,12 @@ export class WarlockEngine {
       : null;
 
     if (targetHolder && fel.targetPlayerId !== targetHolder.id) {
-      this.resetFelhoundOnPass(fel, targetHolder.id);
+      this.retargetFelhoundOnPass(fel, targetHolder.id);
+    }
+
+    // Hot-potato hold timer always ticks while the same warlock holds the ball (resets turn-rate escalation on pass)
+    if (targetHolder && fel.decayTimer <= 0) {
+      fel.focusTime += dt;
     }
 
     const chaseX = targetHolder ? targetHolder.x : ball.x;
@@ -4473,7 +4574,7 @@ export class WarlockEngine {
     if (fel.biteState === 'windup') {
       fel.biteTimer = Math.max(0, fel.biteTimer - dt);
       fel.angle = fel.biteAngle;
-      const windupSpd = Math.max(95, fel.speed * FELHOUND_BITE_WINDUP_SPEED_MULT);
+      const windupSpd = Math.max(105, fel.speed * FELHOUND_BITE_WINDUP_SPEED_MULT);
       fel.vx = Math.cos(fel.biteAngle) * windupSpd;
       fel.vy = Math.sin(fel.biteAngle) * windupSpd;
       if (fel.biteTimer <= 0) {
@@ -4504,9 +4605,9 @@ export class WarlockEngine {
         fel.biteState = 'chase';
       }
     } else if (fel.decayTimer > 0) {
-      // Pass retarget pause: drops immediately to base speed and pauses movement while turning toward new target
+      // Pass retarget pause: pauses movement while turning toward new target without resetting speed buildup
       fel.decayTimer = Math.max(0, fel.decayTimer - dt);
-      fel.speed = fel.baseSpeed;
+      fel.speed = Math.max(fel.speed, fel.baseSpeed);
       const angleDiff = this.normalizeAngleDiff(desiredAngle - fel.angle);
       const maxTurn = FELHOUND_TURN_RATE * dt;
       fel.angle =
@@ -4516,9 +4617,9 @@ export class WarlockEngine {
       fel.vx = 0;
       fel.vy = 0;
     } else {
-      // Fixed turn rate (no speed/distance bonuses) + WC3 turn-before-run speed multiplier
+      // Fixed base turn rate + hold-time escalation (past 3s) + WC3 turn-before-run speed multiplier
       const angleDiff = this.normalizeAngleDiff(desiredAngle - fel.angle);
-      const maxTurn = FELHOUND_TURN_RATE * dt;
+      const maxTurn = this.getFelhoundEffectiveTurnRate(fel) * dt;
       if (Math.abs(angleDiff) <= maxTurn) {
         fel.angle = desiredAngle;
       } else {
@@ -4529,12 +4630,16 @@ export class WarlockEngine {
       const cosErr = Math.cos(angleError);
       const turnSpeedMult = Math.max(FELHOUND_TURN_SPEED_MIN_MULT, cosErr);
 
-      if (targetHolder && cosErr > 0.25) {
-        fel.focusTime += dt;
+      if (targetHolder) {
         const accel =
           FELHOUND_FOCUS_ACCEL +
           Math.min(FELHOUND_FOCUS_RAMP_CAP, fel.focusTime * FELHOUND_FOCUS_RAMP_PER_SEC);
-        fel.speed = Math.min(fel.maxSpeed, Math.max(fel.baseSpeed, fel.speed + accel * dt));
+        const accelFactor = cosErr > 0.25 ? 1.0 : 0.55;
+        const maxSpdCap = Math.max(fel.speed, this.getFelhoundEffectiveMaxSpeed(fel));
+        fel.speed = Math.min(
+          maxSpdCap,
+          Math.max(fel.baseSpeed, fel.speed + accel * accelFactor * dt)
+        );
       } else {
         fel.speed = Math.max(fel.baseSpeed, fel.speed);
       }
@@ -4544,12 +4649,14 @@ export class WarlockEngine {
       fel.vy = Math.sin(fel.angle) * moveSpd;
     }
 
+    const prevFelX = fel.x;
+    const prevFelY = fel.y;
     fel.x += fel.vx * dt;
     fel.y += fel.vy * dt;
     fel.stridePhase += dt * (Math.hypot(fel.vx, fel.vy) / 26);
 
-    // Arena rim redirect (or wall slam recovery if lunging headfirst into the wall)
-    const maxFelR = this.arenaMaxRadius - fel.radius - 2;
+    // Shrinking arena rim redirect (or wall slam recovery if lunging headfirst into the wall)
+    const maxFelR = this.arenaRadius - fel.radius - 2;
     const felDist = Math.hypot(fel.x, fel.y);
     if (felDist >= maxFelR) {
       const nx = fel.x / Math.max(1, felDist);
@@ -4564,8 +4671,6 @@ export class WarlockEngine {
         if (fel.biteState === 'lunge' && impactCos >= 0.45) {
           fel.biteState = 'recover';
           fel.biteTimer = FELHOUND_BITE_RECOVER;
-          fel.speed = fel.baseSpeed;
-          fel.focusTime = 0;
           fel.vx = -nx * 90;
           fel.vy = -ny * 90;
           this.emitSound('bump');
@@ -4605,7 +4710,9 @@ export class WarlockEngine {
     }
 
     // Visual trails: crimson fury during lunge or near burst cap
-    const isFrenzied = fel.decayTimer <= 0 && fel.speed > fel.baseSpeed + 32;
+    const isFrenzied =
+      fel.decayTimer <= 0 &&
+      (fel.speed > fel.baseSpeed + 32 || fel.focusTime > FELHOUND_HOLD_ESCALATION_DELAY);
     if ((fel.biteState === 'lunge' || isFrenzied) && fel.decayTimer <= 0 && this.tick % 2 === 0) {
       this.particles.push({
         x: fel.x - Math.cos(fel.angle) * 18 + (Math.random() - 0.5) * 16,
@@ -4620,7 +4727,7 @@ export class WarlockEngine {
       });
     }
 
-    // Bite trigger check during chase (replaces instant touch-kill!)
+    // Charge trigger check during chase
     if (fel.biteState === 'chase' && fel.decayTimer <= 0) {
       const biteTarget = this.findBiteTriggerTarget(fel, ball.holderId);
       if (biteTarget) {
@@ -4628,20 +4735,25 @@ export class WarlockEngine {
       }
     }
 
-    // Bite hit check strictly during the lunge strike (respects dash invuln!)
+    // Devour check: anyone hitting the Felhound's head dies in ANY state; lunge also sweeps forward strike zone!
+    const midFelX = (prevFelX + fel.x) * 0.5;
+    const midFelY = (prevFelY + fel.y) * 0.5;
     if (fel.biteState === 'lunge') {
       let devouredAny = false;
       const lungeDirX = Math.cos(fel.biteAngle);
       const lungeDirY = Math.sin(fel.biteAngle);
       for (const p of this.players) {
-        if (!p.alive || p.invulnTimer > 0 || p.dashInvulnTimer > 0) continue;
+        if (!p.alive || p.invulnTimer > 0) continue;
+        const headHit =
+          this.isHittingFelhoundHead(fel, p) ||
+          this.isHittingFelhoundHead(fel, p, midFelX, midFelY);
         const dx = p.x - fel.x;
         const dy = p.y - fel.y;
         const distToPlayer = Math.hypot(dx, dy);
         const biteHitDist = fel.radius + p.radius - FELHOUND_BITE_HIT_INSET;
-        if (distToPlayer > biteHitDist) continue;
         const forwardDot = dx * lungeDirX + dy * lungeDirY;
-        if (forwardDot < -8) continue;
+        const lungeHit = distToPlayer <= biteHitDist && forwardDot >= -8;
+        if (!headHit && !lungeHit) continue;
 
         devouredAny = true;
         this.devourBallHolder(p, fel, ball);
@@ -4649,13 +4761,20 @@ export class WarlockEngine {
       }
 
       if (!devouredAny && fel.biteTimer <= 0) {
-        // Missed lunge -> short recovery & reset speed to base
+        // Missed lunge -> short recovery pause (speed buildup only resets on kills!)
         fel.biteState = 'recover';
         fel.biteTimer = FELHOUND_BITE_RECOVER;
-        fel.speed = fel.baseSpeed;
-        fel.focusTime = 0;
         this.spawnBurst(fel.x, fel.y, 10, '#d8b4fe', 135, 2.8);
         this.spawnFloatingText(fel.x, fel.y - 30, 'WHIFF!', '#d8b4fe', 0.95);
+      }
+    } else {
+      // Anyone running into the Felhound's head/jaws still dies!
+      for (const p of this.players) {
+        if (!p.alive || p.invulnTimer > 0) continue;
+        if (this.isHittingFelhoundHead(fel, p)) {
+          this.devourBallHolder(p, fel, ball);
+          break;
+        }
       }
     }
   }
@@ -4733,8 +4852,7 @@ export class WarlockEngine {
     victim.alive = false;
     victim.hp = 0;
     fel.chompTimer = 0.45;
-    fel.biteState = 'chase';
-    fel.biteTimer = 0;
+    this.resetFelhoundOnKill(fel);
     this.hitstopTimer = 0.075;
     this.triggerShake(16);
     this.emitSound('death');
@@ -4823,7 +4941,7 @@ export class WarlockEngine {
       return;
     }
 
-    // Only reassign the ball & reset charge if the devoured player was holding the ball
+    // Reassign the ball & start retarget pause if the devoured player was holding the ball
     if (ball.holderId === victim.id) {
       const nextHolder = remaining[Math.floor(Math.random() * remaining.length)];
       ball.holderId = nextHolder.id;
@@ -4833,7 +4951,7 @@ export class WarlockEngine {
       ball.vy = 0;
       nextHolder.invulnTimer = 0.9;
       nextHolder.fireballCd = BALL_PASS_COOLDOWN;
-      this.resetFelhoundOnPass(fel, nextHolder.id);
+      this.resetFelhoundOnKill(fel, nextHolder.id);
       this.pushKillFeed(`${nextHolder.name} has the Ball!`, '#fde047');
     }
   }

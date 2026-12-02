@@ -505,8 +505,13 @@ export class BotController {
     }
 
     const distFromCenter = Math.hypot(bot.x, bot.y);
-    const safeRadius = isWarlockArena ? Math.max(40, arenaRadius - 36) : arenaRadius * 0.78;
-    const orbitRadius = isWarlockArena ? Math.max(45, arenaRadius * 0.62) : arenaRadius * 0.68;
+    const safeRadius = isWarlockArena ? Math.max(40, arenaRadius - 36) : arenaRadius * 0.74;
+    const orbitRadius = isWarlockArena ? Math.max(45, arenaRadius * 0.6) : arenaRadius * 0.6;
+    const radX = distFromCenter > 1 ? bot.x / distFromCenter : 1;
+    const radY = distFromCenter > 1 ? bot.y / distFromCenter : 0;
+    const baseTangX = -radY;
+    const baseTangY = radX;
+    let preferredTangDir = mem.orbitDir;
 
     let fDist = Infinity;
     if (holdingBall && felhound) {
@@ -514,13 +519,9 @@ export class BotController {
       const fDy = bot.y - felhound.y;
       fDist = Math.hypot(fDx, fDy) || 1;
 
-      const cAngle = Math.atan2(bot.y, bot.x);
-      const tangX = -Math.sin(cAngle) * mem.orbitDir;
-      const tangY = Math.cos(cAngle) * mem.orbitDir;
-
+      const tangX = baseTangX * mem.orbitDir;
+      const tangY = baseTangY * mem.orbitDir;
       const radialCorr = (orbitRadius - distFromCenter) / 140;
-      const radX = distFromCenter > 1 ? bot.x / distFromCenter : 1;
-      const radY = distFromCenter > 1 ? bot.y / distFromCenter : 0;
 
       moveX = tangX * 1.15 + (fDx / fDist) * 0.85 + radX * radialCorr;
       moveY = tangY * 1.15 + (fDy / fDist) * 0.85 + radY * radialCorr;
@@ -544,13 +545,33 @@ export class BotController {
         }
       }
     } else {
+      const nearEdge = distFromCenter > safeRadius * 0.84;
+
+      // Helper: add flee force, projecting away outward radial component near the wall so it curves tangentially instead of pinning/canceling!
+      const addSmartFlee = (fx: number, fy: number, weight: number) => {
+        let vx = fx;
+        let vy = fy;
+        if (nearEdge) {
+          const outward = vx * radX + vy * radY;
+          if (outward > 0) {
+            vx -= radX * outward;
+            vy -= radY * outward;
+          }
+          const tDot = vx * baseTangX + vy * baseTangY;
+          if (Math.abs(tDot) > 0.15) {
+            preferredTangDir = tDot >= 0 ? 1 : -1;
+          }
+        }
+        moveX += vx * weight;
+        moveY += vy * weight;
+      };
+
       if (felhound) {
         const fDx = bot.x - felhound.x;
         const fDy = bot.y - felhound.y;
         fDist = Math.hypot(fDx, fDy) || 1;
-        if (fDist < 220) {
-          moveX += (fDx / fDist) * 1.25;
-          moveY += (fDy / fDist) * 1.25;
+        if (fDist < 230) {
+          addSmartFlee(fDx / fDist, fDy / fDist, 1.35);
         }
       }
 
@@ -560,12 +581,16 @@ export class BotController {
         const hDy = bot.y - holder.y;
         const hDist = Math.hypot(hDx, hDy) || 1;
         if (hDist < 260) {
-          moveX += (hDx / hDist) * 1.1;
-          moveY += (hDy / hDist) * 1.1;
+          addSmartFlee(hDx / hDist, hDy / hDist, 1.05);
         }
         aimX = holder.x;
         aimY = holder.y;
       }
+
+      // Always keep non-holder bots actively orbiting around orbitRadius so they never freeze at the edge!
+      const radialSpring = Math.max(-0.85, Math.min(0.85, (orbitRadius - distFromCenter) / Math.max(70, arenaRadius * 0.35)));
+      moveX += baseTangX * preferredTangDir * 0.78 + radX * radialSpring;
+      moveY += baseTangY * preferredTangDir * 0.78 + radY * radialSpring;
 
       if (ball && !ball.holderId) {
         const bSpd = Math.hypot(ball.vx, ball.vy);
@@ -599,21 +624,21 @@ export class BotController {
       }
     }
 
-    // React to telegraphed Felhound bite windup: sidestep perpendicular to the locked lunge lane!
+    // React to telegraphed Felhound charge windup: sidestep perpendicular to the locked lunge lane!
     if (felhound && (felhound.biteState === 'windup' || felhound.biteState === 'lunge')) {
       const bDx = bot.x - felhound.x;
       const bDy = bot.y - felhound.y;
       const bDist = Math.hypot(bDx, bDy);
-      if (bDist < 130) {
+      if (bDist < 200) {
         const lx = Math.cos(felhound.biteAngle);
         const ly = Math.sin(felhound.biteAngle);
         const along = bDx * lx + bDy * ly;
         const side = bDx * -ly + bDy * lx;
-        if (along > -12 && Math.abs(side) < 58) {
+        if (along > -12 && Math.abs(side) < 62) {
           const evadeSign = side >= 0 ? 1 : -1;
           moveX = -ly * evadeSign * 2.8;
           moveY = lx * evadeSign * 2.8;
-          if (bot.dashCd <= 0 && bDist < 85 && prof.hazardWeightMult >= 0.7) {
+          if (bot.dashCd <= 0 && bDist < 125 && prof.hazardWeightMult >= 0.7) {
             dash = true;
           }
         }
@@ -706,11 +731,23 @@ export class BotController {
         }
       }
     } else if (distFromCenter > safeRadius) {
-      moveX += (-bot.x / Math.max(1, distFromCenter)) * 1.3;
-      moveY += (-bot.y / Math.max(1, distFromCenter)) * 1.3;
+      // Progressive inward push + tangential slide so bots smoothly pull inward as the ring shrinks and never stick
+      const edgeFrac = Math.min(
+        1.5,
+        (distFromCenter - safeRadius) / Math.max(24, arenaRadius - safeRadius)
+      );
+      const edgePush = 1.6 + edgeFrac * 2.2;
+      moveX += -radX * edgePush + baseTangX * preferredTangDir * 0.85;
+      moveY += -radY * edgePush + baseTangY * preferredTangDir * 0.85;
     }
 
-    const mLen = Math.hypot(moveX, moveY);
+    let mLen = Math.hypot(moveX, moveY);
+    if (mLen < 0.25) {
+      // Anti-equilibrium fallback: glide tangentially and slightly inward if opposing forces nearly cancelled
+      moveX = baseTangX * preferredTangDir * 0.9 - radX * 0.45;
+      moveY = baseTangY * preferredTangDir * 0.9 - radY * 0.45;
+      mLen = Math.hypot(moveX, moveY);
+    }
     if (mLen > 0.01) {
       moveX /= mLen;
       moveY /= mLen;

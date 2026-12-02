@@ -105,7 +105,7 @@ export function getArenaSizeConfig(playerCapacity: number): ArenaSizeConfig {
   };
 }
 
-// Hungry Hungry Felhound Tuning (WC3-style Fixed Turn Rate, Turn-Before-Run, Pass Reset & Telegraphed Bite Lunge)
+// Hungry Hungry Felhound Tuning (WC3-style Fixed Turn Rate, Hold-Time Escalation, Pass Reset & Telegraphed Bite Lunge)
 export const FELHOUND_RADIUS = 26;
 export const FELHOUND_BASE_SPEED = 165; // ~0.9x player walk speed (182)
 export const FELHOUND_BASE_SPEED_PER_SEC = 1.5; // Base speed creeps up from 165 to 210 over ~30s
@@ -113,20 +113,30 @@ export const FELHOUND_MAX_BASE_SPEED = 210; // ~1.15x player walk speed
 export const FELHOUND_FOCUS_ACCEL = 14; // Speed gain while chasing the same target
 export const FELHOUND_FOCUS_RAMP_PER_SEC = 6; // Additional acceleration ramp while focused
 export const FELHOUND_FOCUS_RAMP_CAP = 95; // Hard cap on focus acceleration ramp
-export const FELHOUND_RETARGET_PAUSE = 0.4; // Full stop pause (s) on pass while retargeting at base speed
+export const FELHOUND_HOLD_ESCALATION_DELAY = 3.0; // Seconds of holding the ball before hot-potato escalation starts
+export const FELHOUND_HOLD_TURN_RATE_PER_SEC = 0.22; // +0.22 rad/s turn rate per second held past 3s (reset on pass)
+export const FELHOUND_HOLD_TURN_RATE_MAX_BONUS = 2.6; // Cap bonus turn rate (up to 4.6 rad/s total)
+export const FELHOUND_HOLD_SPEED_PER_SEC = 10; // +10 px/s max burst speed per second held past 3s (speed buildup resets only on kills)
+export const FELHOUND_HOLD_SPEED_MAX_BONUS = 110; // Cap bonus burst speed (up to 365 px/s total)
+export const FELHOUND_RETARGET_PAUSE = 0; // No stop delay on switching targets; hound turns immediately without halting
 export const FELHOUND_PASS_DECAY_DURATION = FELHOUND_RETARGET_PAUSE;
 export const FELHOUND_PASS_DECAY_RATE = 115;
-export const FELHOUND_TURN_RATE = 2.0; // Fixed turn rate (rad/s); turning circle widens naturally as speed rises
+export const FELHOUND_TURN_RATE = 2.0; // Base fixed turn rate (rad/s); escalates only with hold-time past 3s
 export const FELHOUND_TURN_SPEED_MIN_MULT = 0.3; // Minimum forward speed multiplier when facing away: max(0.3, cos(err))
-export const FELHOUND_MAX_SPEED = 255; // ~1.4x player walk speed burst cap while chasing
-export const FELHOUND_BITE_TRIGGER_DIST = 46; // Center-to-center distance (~45px) to begin bite windup
-export const FELHOUND_BITE_TRIGGER_CONE = 1.05; // ~60° half-cone in front of snout so rear jukes prevent instant bites
-export const FELHOUND_BITE_WINDUP = 0.28; // Fixed-direction bite windup telegraph (s)
-export const FELHOUND_BITE_WINDUP_SPEED_MULT = 0.52; // Modest forward crouch-glide during windup
-export const FELHOUND_BITE_LUNGE_DURATION = 0.15; // Snappy lunge strike duration (s)
-export const FELHOUND_BITE_LUNGE_SPEED = 540; // Fixed-direction lunge speed (px/s)
-export const FELHOUND_BITE_RECOVER = 0.38; // Short recovery pause after a missed bite (s)
-export const FELHOUND_BITE_HIT_INSET = 11; // Tightened kill radius during lunge: 26 + 19 - 11 = 34px
+export const FELHOUND_MAX_SPEED = 255; // ~1.4x player walk speed base burst cap while chasing
+export const FELHOUND_HEAD_OFFSET = 18; // Forward offset from hound center to jaws/head hitbox
+export const FELHOUND_HEAD_RADIUS = 14; // Lethal head/jaws contact radius (anyone hitting the head dies in any state)
+export const FELHOUND_BITE_TRIGGER_MARGIN = 70; // Trigger charge from further out: fel.radius + p.radius + 70 (~115px)
+export const FELHOUND_BITE_TRIGGER_CONE = 0.85; // ~49° forward half-cone at full charge range
+export const FELHOUND_BITE_CLOSE_CONE = 1.4; // ~80° forward half-cone at close range
+export const FELHOUND_BITE_WINDUP = 0.22; // Crisp fixed-direction charge windup telegraph (s)
+export const FELHOUND_BITE_WINDUP_SPEED_MULT = 0.55; // Forward crouch-glide during windup
+export const FELHOUND_BITE_LUNGE_DURATION = 0.21; // Fast charge strike duration (s, ~164px travel)
+export const FELHOUND_BITE_LUNGE_SPEED = 780; // Fast fixed-direction charge speed (px/s)
+export const FELHOUND_BITE_RECOVER = 0.36; // Short recovery pause after a missed charge (s)
+export const FELHOUND_BITE_HIT_INSET = 9; // Lunge strike kill radius: 26 + 19 - 9 = 36px
+export const FELHOUND_MIN_ARENA_RADIUS_RATIO = 0.52; // Standalone Felhound ring shrinks slowly to 52% of initial radius
+export const FELHOUND_SHRINK_DURATION = 42; // Seconds for gradual standalone Felhound arena shrink
 export const FELHOUND_DASH_CD_MULT = 1.0; // No cooldown penalty on Dash in Felhound mode
 export const FELHOUND_SHIELD_CD_MULT = 1.28;
 export const BALL_RADIUS = 11.5;

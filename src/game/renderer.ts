@@ -2,7 +2,10 @@ import { avatarSpriteCache } from './avatar';
 import {
   ARENA_INITIAL_RADIUS,
   BUSH_PROXIMITY_REVEAL,
+  FELHOUND_BITE_LUNGE_DURATION,
+  FELHOUND_BITE_LUNGE_SPEED,
   FELHOUND_BITE_WINDUP,
+  FELHOUND_HOLD_ESCALATION_DELAY,
   FELHOUND_RETARGET_PAUSE,
   hasBountyForViewer,
   ICE_BLOCK_DURATION,
@@ -550,11 +553,11 @@ export class WarlockRenderer {
     const r = engine.arenaRadius;
     const maxR = engine.arenaMaxRadius;
 
-    if (!isFelhound && r < maxR - 4) {
+    if (r < maxR - 4) {
       ctx.save();
       ctx.beginPath();
       ctx.arc(0, 0, maxR, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(251, 146, 60, 0.16)';
+      ctx.strokeStyle = isFelhound ? 'rgba(192, 132, 252, 0.22)' : 'rgba(251, 146, 60, 0.16)';
       ctx.setLineDash([8, 12]);
       ctx.lineWidth = 2;
       ctx.stroke();
@@ -631,8 +634,8 @@ export class WarlockRenderer {
     if (isFelhound) {
       ctx.save();
       ctx.beginPath();
-      ctx.arc(0, 0, maxR + 8, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(192, 132, 252, 0.25)';
+      ctx.arc(0, 0, r + 8, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.28)';
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.restore();
@@ -1317,9 +1320,9 @@ export class WarlockRenderer {
     ctx.save();
     ctx.translate(fel.x, fel.y);
 
-    // Directional fixed-angle bite lunge telegraph during windup!
+    // Directional fixed-angle charge telegraph during windup!
     if (isWindup) {
-      const lungeLen = 104;
+      const lungeLen = Math.round(FELHOUND_BITE_LUNGE_SPEED * FELHOUND_BITE_LUNGE_DURATION);
       const laneHalfW = 24;
       ctx.save();
       ctx.rotate(fel.biteAngle);
@@ -1335,20 +1338,20 @@ export class WarlockRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Sweeping fill bar showing bite release timing
+      // Sweeping fill bar showing charge release timing
       const fillLen = Math.max(14, lungeLen * windupProgress);
       ctx.beginPath();
       ctx.roundRect(12, -laneHalfW + 3, fillLen, (laneHalfW - 3) * 2, 11);
       ctx.fillStyle = `rgba(251, 113, 133, ${0.18 + windupProgress * 0.3})`;
       ctx.fill();
 
-      // Forward directional chevron arrows
+      // Forward directional chevron arrows along the charge lane
       ctx.strokeStyle = `rgba(254, 240, 138, ${0.55 + windupProgress * 0.45})`;
       ctx.lineWidth = 2.5;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      for (let i = 0; i < 2; i++) {
-        const cx = 42 + i * 32 + windupProgress * 8;
+      for (let i = 0; i < 3; i++) {
+        const cx = 42 + i * 44 + windupProgress * 10;
         ctx.beginPath();
         ctx.moveTo(cx - 8, -10);
         ctx.lineTo(cx + 4, 0);
@@ -1508,6 +1511,19 @@ export class WarlockRenderer {
       ctx.restore();
     }
 
+    // Hot-potato hold-time escalation indicator (past 3s on same holder)
+    const holdOvertime = Math.max(0, fel.focusTime - FELHOUND_HOLD_ESCALATION_DELAY);
+    if (holdOvertime > 0 && !isRetargeting) {
+      const heatAlpha = Math.min(0.88, 0.3 + holdOvertime * 0.08);
+      ctx.save();
+      ctx.strokeStyle = `rgba(244, 63, 94, ${heatAlpha})`;
+      ctx.lineWidth = 2.4 + Math.min(2.2, holdOvertime * 0.25);
+      ctx.beginPath();
+      ctx.arc(0, 0, fel.radius + 7 + Math.sin(t * 16) * 2, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (fel.angerLevel > 0.15) {
       ctx.save();
       ctx.strokeStyle = `rgba(239, 68, 68, ${Math.min(0.95, 0.4 + fel.angerLevel * 0.2)})`;
@@ -1539,9 +1555,11 @@ export class WarlockRenderer {
           ? 'RETARGET '
           : fel.angerLevel > 0.25
             ? 'ENRAGED '
-            : fel.rootedSlowTimer > 0
-              ? 'SLOWED '
-              : '';
+            : holdOvertime >= 2.0
+              ? 'LOCKED ON '
+              : fel.rootedSlowTimer > 0
+                ? 'SLOWED '
+                : '';
     const label = `${statusPrefix}FELHOUND ${Math.round(fel.speed)} / ${Math.round(fel.baseSpeed)}`;
     ctx.font = '700 10px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
