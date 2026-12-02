@@ -122,6 +122,16 @@ class SoundManager {
         this.playTone(ctx, t + 0.14, 'sawtooth', 294, 440, 0.22, 0.13);
         break;
 
+      case 'felhoundWindup':
+        this.playTone(ctx, t, 'sawtooth', 145, 250, 0.18, 0.11);
+        this.playNoiseBurst(ctx, t, 0.14, 920, 480, 0.08);
+        break;
+
+      case 'felhoundBite':
+        this.playNoiseBurst(ctx, t, 0.11, 2400, 380, 0.18);
+        this.playTone(ctx, t, 'triangle', 310, 72, 0.13, 0.19);
+        break;
+
       case 'meteor':
         this.playTone(ctx, t, 'sawtooth', 120, 34, 0.38, 0.26);
         this.playNoiseBurst(ctx, t, 0.32, 720, 110, 0.24);

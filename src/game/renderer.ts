@@ -2,6 +2,8 @@ import { avatarSpriteCache } from './avatar';
 import {
   ARENA_INITIAL_RADIUS,
   BUSH_PROXIMITY_REVEAL,
+  FELHOUND_BITE_WINDUP,
+  FELHOUND_RETARGET_PAUSE,
   hasBountyForViewer,
   ICE_BLOCK_DURATION,
   POWERUP_META,
@@ -1286,17 +1288,96 @@ export class WarlockRenderer {
     fel: FelhoundEntity,
     t: number
   ): void {
-    const rageRatio = Math.max(0, Math.min(1, (fel.speed - fel.baseSpeed) / (fel.maxSpeed - fel.baseSpeed)));
+    const rageRatio = Math.max(
+      0,
+      Math.min(1, (fel.speed - fel.baseSpeed) / Math.max(1, fel.maxSpeed - fel.baseSpeed))
+    );
     const stride = Math.sin(fel.stridePhase) * 6;
-    const chompBoost = fel.chompTimer > 0 ? 1.24 : 1.0;
+    const isWindup = fel.biteState === 'windup';
+    const isLunge = fel.biteState === 'lunge';
+    const isRecover = fel.biteState === 'recover';
+    const isRetargeting = fel.decayTimer > 0 && fel.biteState === 'chase';
+    const windupProgress = isWindup
+      ? 1 - Math.max(0, Math.min(1, fel.biteTimer / Math.max(0.05, FELHOUND_BITE_WINDUP)))
+      : 0;
+
+    let scaleX = fel.chompTimer > 0 ? 1.24 : 1.0;
+    let scaleY = 1 / Math.sqrt(scaleX);
+    if (isWindup) {
+      scaleX = 1 - windupProgress * 0.16;
+      scaleY = 1 + windupProgress * 0.14;
+    } else if (isLunge) {
+      scaleX = 1.28;
+      scaleY = 0.84;
+    } else if (isRecover) {
+      scaleX = 0.94;
+      scaleY = 1.05;
+    }
 
     ctx.save();
     ctx.translate(fel.x, fel.y);
 
+    // Directional fixed-angle bite lunge telegraph during windup!
+    if (isWindup) {
+      const lungeLen = 104;
+      const laneHalfW = 24;
+      ctx.save();
+      ctx.rotate(fel.biteAngle);
+
+      // Outer lane outline
+      ctx.beginPath();
+      ctx.roundRect(12, -laneHalfW, lungeLen, laneHalfW * 2, 14);
+      ctx.fillStyle = `rgba(244, 63, 94, ${0.14 + windupProgress * 0.22})`;
+      ctx.fill();
+      ctx.strokeStyle = `rgba(251, 113, 133, ${0.55 + windupProgress * 0.4})`;
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([7, 5]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Sweeping fill bar showing bite release timing
+      const fillLen = Math.max(14, lungeLen * windupProgress);
+      ctx.beginPath();
+      ctx.roundRect(12, -laneHalfW + 3, fillLen, (laneHalfW - 3) * 2, 11);
+      ctx.fillStyle = `rgba(251, 113, 133, ${0.18 + windupProgress * 0.3})`;
+      ctx.fill();
+
+      // Forward directional chevron arrows
+      ctx.strokeStyle = `rgba(254, 240, 138, ${0.55 + windupProgress * 0.45})`;
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < 2; i++) {
+        const cx = 42 + i * 32 + windupProgress * 8;
+        ctx.beginPath();
+        ctx.moveTo(cx - 8, -10);
+        ctx.lineTo(cx + 4, 0);
+        ctx.lineTo(cx - 8, 10);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (isLunge) {
+      // Snapping bite slash arc ahead of the snout during lunge
+      ctx.save();
+      ctx.rotate(fel.biteAngle);
+      ctx.beginPath();
+      ctx.arc(22, 0, 28, -0.95, 0.95);
+      ctx.strokeStyle = 'rgba(253, 164, 175, 0.92)';
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(28, 0, 20, -0.8, 0.8);
+      ctx.strokeStyle = 'rgba(255, 241, 242, 0.85)';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Threat aura using cached glow sprite
-    const auraR = fel.radius * (1.8 + rageRatio * 0.8);
+    const auraR = fel.radius * (1.8 + rageRatio * 0.8 + (isWindup || isLunge ? 0.35 : 0));
     if (this.felAuraSprite) {
-      ctx.globalAlpha = 0.6 + rageRatio * 0.4;
+      ctx.globalAlpha = isRecover ? 0.32 : isRetargeting ? 0.42 : 0.6 + rageRatio * 0.4;
       ctx.drawImage(this.felAuraSprite, -auraR, -auraR, auraR * 2, auraR * 2);
       ctx.globalAlpha = 1;
     }
@@ -1309,7 +1390,11 @@ export class WarlockRenderer {
 
     ctx.save();
     ctx.rotate(fel.angle);
-    ctx.scale(chompBoost, 1 / Math.sqrt(chompBoost));
+    if (isWindup) {
+      const jitter = Math.sin(t * 68) * 1.6;
+      ctx.translate(-windupProgress * 6, jitter);
+    }
+    ctx.scale(scaleX, scaleY);
 
     // Whipping demonic tail
     ctx.strokeStyle = '#9333ea';
@@ -1330,7 +1415,14 @@ export class WarlockRenderer {
     ctx.fill();
 
     // Muscular hound torso
-    ctx.fillStyle = rageRatio > 0.55 ? '#9f1239' : '#6b21a8';
+    ctx.fillStyle =
+      isWindup || isLunge
+        ? '#be123c'
+        : isRecover
+          ? '#581c87'
+          : rageRatio > 0.55
+            ? '#9f1239'
+            : '#6b21a8';
     ctx.beginPath();
     ctx.ellipse(0, 0, fel.radius * 1.08, fel.radius * 0.78, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -1339,7 +1431,7 @@ export class WarlockRenderer {
     ctx.stroke();
 
     // Spined dorsal ridge
-    ctx.strokeStyle = rageRatio > 0.5 ? '#fda4af' : '#e879f9';
+    ctx.strokeStyle = isWindup || isLunge ? '#fef08a' : rageRatio > 0.5 ? '#fda4af' : '#e879f9';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.moveTo(-16, 0);
@@ -1357,7 +1449,13 @@ export class WarlockRenderer {
     ctx.stroke();
 
     // Snapping jaws & teeth
-    const jawSpread = fel.chompTimer > 0 ? 11 : 4.5 + Math.abs(Math.sin(t * 10)) * 3.5;
+    const jawSpread = isWindup
+      ? 10 + windupProgress * 4.5
+      : isLunge || fel.chompTimer > 0
+        ? 11.5
+        : isRecover
+          ? 3.2
+          : 4.5 + Math.abs(Math.sin(t * 10)) * 3.5;
     ctx.fillStyle = '#1b071e';
     ctx.beginPath();
     ctx.moveTo(15, -jawSpread);
@@ -1378,16 +1476,27 @@ export class WarlockRenderer {
     ctx.lineTo(22, jawSpread - 1);
     ctx.fill();
 
-    // Burning fel green/crimson eyes
-    ctx.fillStyle = rageRatio > 0.65 ? '#fde047' : '#a3e635';
+    // Burning fel green/crimson/gold eyes
+    ctx.fillStyle = isWindup || isLunge ? '#fef08a' : rageRatio > 0.65 ? '#fde047' : '#a3e635';
     ctx.beginPath();
-    ctx.arc(13, -7.5, 3.2, 0, Math.PI * 2);
-    ctx.arc(13, 7.5, 3.2, 0, Math.PI * 2);
+    ctx.arc(13, -7.5, isWindup ? 3.8 : 3.2, 0, Math.PI * 2);
+    ctx.arc(13, 7.5, isWindup ? 3.8 : 3.2, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
 
-    // Status rings on Felhound: Root slow vines, Rage aura, or Confused ? marks
+    // Status rings on Felhound: Retarget pause arc, Root slow vines, Rage aura, or Confused ? marks
+    if (isRetargeting) {
+      const retargetFrac = Math.max(0, Math.min(1, fel.decayTimer / Math.max(0.05, FELHOUND_RETARGET_PAUSE)));
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.85)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, fel.radius + 9, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * retargetFrac);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (fel.rootedSlowTimer > 0) {
       ctx.save();
       ctx.strokeStyle = '#34d399';
@@ -1422,14 +1531,34 @@ export class WarlockRenderer {
     }
 
     // Overhead speed readout (Current / Base)
-    const statusPrefix =
-      fel.angerLevel > 0.25 ? 'ENRAGED ' : fel.rootedSlowTimer > 0 ? 'SLOWED ' : '';
+    const statusPrefix = isWindup
+      ? 'BITING! '
+      : isRecover
+        ? 'WHIFFED '
+        : isRetargeting
+          ? 'RETARGET '
+          : fel.angerLevel > 0.25
+            ? 'ENRAGED '
+            : fel.rootedSlowTimer > 0
+              ? 'SLOWED '
+              : '';
     const label = `${statusPrefix}FELHOUND ${Math.round(fel.speed)} / ${Math.round(fel.baseSpeed)}`;
     ctx.font = '700 10px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#09070a';
     ctx.fillText(label, 1, -fel.radius - 11);
-    ctx.fillStyle = fel.angerLevel > 0.25 ? '#fca5a5' : rageRatio > 0.55 ? '#fda4af' : '#e879f9';
+    ctx.fillStyle =
+      isWindup || isLunge
+        ? '#fef08a'
+        : isRetargeting
+          ? '#fde047'
+          : isRecover
+            ? '#c4b5fd'
+            : fel.angerLevel > 0.25
+              ? '#fca5a5'
+              : rageRatio > 0.55
+                ? '#fda4af'
+                : '#e879f9';
     ctx.fillText(label, 0, -fel.radius - 12);
 
     ctx.restore();

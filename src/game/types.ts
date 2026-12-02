@@ -330,6 +330,8 @@ export interface PowerupPickup {
   maxAge: number;
 }
 
+export type FelhoundBiteState = 'chase' | 'windup' | 'lunge' | 'recover';
+
 export interface FelhoundEntity {
   x: number;
   y: number;
@@ -349,6 +351,9 @@ export interface FelhoundEntity {
   iceRamCd: number;
   focusTime: number;
   decayTimer: number;
+  biteState: FelhoundBiteState;
+  biteTimer: number;
+  biteAngle: number;
 }
 
 export interface HotPotatoBall {
@@ -449,6 +454,8 @@ export type SoundCue =
   | 'buy'
   | 'roundWin'
   | 'felhoundStart'
+  | 'felhoundWindup'
+  | 'felhoundBite'
   | 'meteor'
   | 'blink'
   | 'iceBlock'

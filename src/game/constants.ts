@@ -105,30 +105,42 @@ export function getArenaSizeConfig(playerCapacity: number): ArenaSizeConfig {
   };
 }
 
-// Hungry Hungry Felhound Tuning (Delayed Turn Speed, No Speed Loss on Turns, Focus Acceleration & Pass Decay)
+// Hungry Hungry Felhound Tuning (WC3-style Fixed Turn Rate, Turn-Before-Run, Pass Reset & Telegraphed Bite Lunge)
 export const FELHOUND_RADIUS = 26;
-export const FELHOUND_BASE_SPEED = 136; // Initial base speed (slower than player 182 walk speed)
-export const FELHOUND_BASE_SPEED_PER_SEC = 2.4; // Base speed gradually rises over time
-export const FELHOUND_MAX_BASE_SPEED = 245;
-export const FELHOUND_FOCUS_ACCEL = 34; // Speed gain while focusing one target
-export const FELHOUND_FOCUS_RAMP_PER_SEC = 11; // Additional acceleration the longer it focuses the same player
-export const FELHOUND_PASS_DECAY_DURATION = 1.65; // Seconds of slow speed decay after another player catches the ball
-export const FELHOUND_PASS_DECAY_RATE = 115; // Slow speed decay rate (px/s²) during post-catch window
-export const FELHOUND_TURN_RATE = 2.45; // Delayed turn speed (rad/s); turning never reduces movement speed
-export const FELHOUND_MAX_SPEED = 520;
-export const FELHOUND_DASH_CD_MULT = 1.32;
+export const FELHOUND_BASE_SPEED = 165; // ~0.9x player walk speed (182)
+export const FELHOUND_BASE_SPEED_PER_SEC = 1.5; // Base speed creeps up from 165 to 210 over ~30s
+export const FELHOUND_MAX_BASE_SPEED = 210; // ~1.15x player walk speed
+export const FELHOUND_FOCUS_ACCEL = 14; // Speed gain while chasing the same target
+export const FELHOUND_FOCUS_RAMP_PER_SEC = 6; // Additional acceleration ramp while focused
+export const FELHOUND_FOCUS_RAMP_CAP = 95; // Hard cap on focus acceleration ramp
+export const FELHOUND_RETARGET_PAUSE = 0.4; // Full stop pause (s) on pass while retargeting at base speed
+export const FELHOUND_PASS_DECAY_DURATION = FELHOUND_RETARGET_PAUSE;
+export const FELHOUND_PASS_DECAY_RATE = 115;
+export const FELHOUND_TURN_RATE = 2.0; // Fixed turn rate (rad/s); turning circle widens naturally as speed rises
+export const FELHOUND_TURN_SPEED_MIN_MULT = 0.3; // Minimum forward speed multiplier when facing away: max(0.3, cos(err))
+export const FELHOUND_MAX_SPEED = 255; // ~1.4x player walk speed burst cap while chasing
+export const FELHOUND_BITE_TRIGGER_DIST = 46; // Center-to-center distance (~45px) to begin bite windup
+export const FELHOUND_BITE_TRIGGER_CONE = 1.05; // ~60° half-cone in front of snout so rear jukes prevent instant bites
+export const FELHOUND_BITE_WINDUP = 0.28; // Fixed-direction bite windup telegraph (s)
+export const FELHOUND_BITE_WINDUP_SPEED_MULT = 0.52; // Modest forward crouch-glide during windup
+export const FELHOUND_BITE_LUNGE_DURATION = 0.15; // Snappy lunge strike duration (s)
+export const FELHOUND_BITE_LUNGE_SPEED = 540; // Fixed-direction lunge speed (px/s)
+export const FELHOUND_BITE_RECOVER = 0.38; // Short recovery pause after a missed bite (s)
+export const FELHOUND_BITE_HIT_INSET = 11; // Tightened kill radius during lunge: 26 + 19 - 11 = 34px
+export const FELHOUND_DASH_CD_MULT = 1.0; // No cooldown penalty on Dash in Felhound mode
 export const FELHOUND_SHIELD_CD_MULT = 1.28;
 export const BALL_RADIUS = 11.5;
 export const BALL_THROW_SPEED = 580;
 export const BALL_THROW_GRACE = 0.28;
 export const BALL_PASS_COOLDOWN = 0.45;
 
-// Player Physics (Snappy acceleration to max speed, tactical pace & recovery tension)
+// Player Physics (Crisp WC3-style stopping in every mode, unchanged knockback DI)
 export const PLAYER_RADIUS = 19;
 export const PLAYER_BASE_HP = 100;
-export const PLAYER_MOVE_ACCEL = 2650;
+export const PLAYER_MOVE_ACCEL = 2650; // Base accel reference (preserved for knockback DI)
+export const PLAYER_NORMAL_ACCEL = 4650; // Snappy ground acceleration paired with crisp stopping friction
 export const PLAYER_MAX_SPEED = 182;
-export const PLAYER_FRICTION = 6.2;
+export const PLAYER_FRICTION = 17.5; // Crisp stopping across all modes (~10px stop distance)
 export const PLAYER_KNOCKBACK_FRICTION = 2.6;
 export const DASH_SPEED = 600;
 export const DASH_DURATION = 0.165;

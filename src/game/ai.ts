@@ -599,6 +599,27 @@ export class BotController {
       }
     }
 
+    // React to telegraphed Felhound bite windup: sidestep perpendicular to the locked lunge lane!
+    if (felhound && (felhound.biteState === 'windup' || felhound.biteState === 'lunge')) {
+      const bDx = bot.x - felhound.x;
+      const bDy = bot.y - felhound.y;
+      const bDist = Math.hypot(bDx, bDy);
+      if (bDist < 130) {
+        const lx = Math.cos(felhound.biteAngle);
+        const ly = Math.sin(felhound.biteAngle);
+        const along = bDx * lx + bDy * ly;
+        const side = bDx * -ly + bDy * lx;
+        if (along > -12 && Math.abs(side) < 58) {
+          const evadeSign = side >= 0 ? 1 : -1;
+          moveX = -ly * evadeSign * 2.8;
+          moveY = lx * evadeSign * 2.8;
+          if (bot.dashCd <= 0 && bDist < 85 && prof.hazardWeightMult >= 0.7) {
+            dash = true;
+          }
+        }
+      }
+    }
+
     // Arena edge & lava awareness
     if (isWarlockArena) {
       if (distFromCenter > arenaRadius - 14) {

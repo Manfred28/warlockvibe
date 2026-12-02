@@ -54,6 +54,12 @@ const SKILL_KEYS: readonly SkillKey[] = [
   'swap',
   'meteor',
 ];
+const FELHOUND_BITE_STATES: readonly FelhoundEntity['biteState'][] = [
+  'chase',
+  'windup',
+  'lunge',
+  'recover',
+];
 
 type UpgradeTuple = [number, number, number, number, number, number];
 type SacrificeTuple = [number, number, number];
@@ -480,6 +486,9 @@ export class SnapshotPacker {
         r2(f.iceRamCd),
         r2(f.focusTime),
         r2(f.decayTimer),
+        Math.max(0, FELHOUND_BITE_STATES.indexOf(f.biteState ?? 'chase')),
+        r2(f.biteTimer ?? 0),
+        r2(f.biteAngle ?? f.angle),
       ];
     }
 
@@ -722,6 +731,9 @@ export class SnapshotUnpacker {
         iceRamCd: Number(f[15]),
         focusTime: Number(f[16]),
         decayTimer: Number(f[17]),
+        biteState: FELHOUND_BITE_STATES[Number(f[18] ?? 0)] ?? 'chase',
+        biteTimer: Number(f[19] ?? 0),
+        biteAngle: Number(f[20] ?? f[4] ?? 0),
       };
     }
 
