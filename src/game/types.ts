@@ -17,8 +17,48 @@ export interface UpgradeDefinition {
   levelLabels: [string, string, string, string];
 }
 
-export type GameMode = 'warlock' | 'lms' | 'felhound';
+export type GameMode = 'warlock' | 'lms' | 'felhound' | 'escalation';
 export type PlayerCountOption = 4 | 6 | 8;
+export type BotDifficulty = 'easy' | 'medium' | 'high';
+
+export type EscalationCardCategory = 'projectile' | 'tempo' | 'defense' | 'skill';
+
+export type EscalationCardId =
+  | 'boomerang'
+  | 'scattershot'
+  | 'twin_cast'
+  | 'ricochet'
+  | 'gravity_well'
+  | 'frostbite'
+  | 'cluster_split'
+  | 'swift_cast'
+  | 'nimble_stride'
+  | 'heavy_core'
+  | 'vampiric_flame'
+  | 'homing_hex'
+  | 'phase_dash'
+  | 'aegis_dash'
+  | 'mirror_aegis'
+  | 'second_wind'
+  | 'skill_detonate'
+  | 'skill_swap'
+  | 'skill_meteor'
+  | 'skill_blink'
+  | 'skill_stealth'
+  | 'skill_ice_block'
+  | 'skill_root_orb';
+
+export type ChaosMutatorId =
+  | 'boomerang_storm'
+  | 'scatter_volley'
+  | 'ricochet_arena'
+  | 'phase_dash'
+  | 'aegis_dash'
+  | 'gravity_shots'
+  | 'swift_barrage'
+  | 'heavy_core'
+  | 'frostbite'
+  | 'cluster_burst';
 
 export type BaseRoundModifier =
   | 'meteor_shower'
@@ -38,7 +78,14 @@ export type SacrificeKey = 'wealth' | 'strength' | 'health';
 export type SacrificeTier = 0 | 1 | 2 | 3;
 export type PlayerSacrifices = Record<SacrificeKey, SacrificeTier>;
 
-export type SkillKey = 'stealth' | 'ice_block' | 'root_orb' | 'blink';
+export type SkillKey =
+  | 'stealth'
+  | 'ice_block'
+  | 'root_orb'
+  | 'blink'
+  | 'detonate'
+  | 'swap'
+  | 'meteor';
 
 export interface SkillDefinition {
   key: SkillKey;
@@ -53,18 +100,34 @@ export interface MatchOptions {
   modifiersEnabled: boolean;
   modifierChance: number; // 0..100 (default 15)
   enabledModifiers: Record<ToggleableModifier, boolean>;
+  chaosMutatorsEnabled: boolean;
+  chaosMutatorChance: number; // 0..100 (default 100 when enabled)
+  enabledChaosMutators: Record<ChaosMutatorId, boolean>;
   powerupsEnabled: boolean;
   enabledPowerups: Record<PowerupKind, boolean>;
   skillsEnabled: boolean;
   enabledSkills: Record<SkillKey, boolean>;
   underdogMode: boolean;
   rebalance1v1: boolean;
+  botDifficulty: BotDifficulty;
+  enabledEscalationCards: Record<EscalationCardId, boolean>;
+}
+
+export interface EscalationDraftState {
+  roundType: 'opening' | 'loser';
+  pendingIds: string[];
+  offers: Record<string, EscalationCardId[]>;
+  picks: Record<string, EscalationCardId>;
+  timer: number;
+  revealTimer: number;
+  lastLoserId: string | null;
 }
 
 export type GamePhase =
   | 'TITLE'
   | 'LOBBY'
   | 'SKILL_SELECT'
+  | 'ESCALATION_DRAFT'
   | 'PLAYING'
   | 'FELHOUND'
   | 'SHOP'
@@ -105,6 +168,8 @@ export interface PlayerState {
   gold: number;
   upgrades: UpgradeLevels;
   sacrifices: PlayerSacrifices;
+  // 1v1 Escalation stacked cards
+  escalationCards: Partial<Record<EscalationCardId, number>>;
   // Ability cooldowns & states
   fireballCd: number;
   fireballMaxCd: number;
@@ -115,6 +180,8 @@ export interface PlayerState {
   dashDirX: number;
   dashDirY: number;
   doubleCastTimer: number;
+  twinCastRemaining?: number; // Simulation-only remaining burst shots from Twin Cast card
+  twinCastTimer?: number; // Simulation-only timer between Twin Cast shots
   fireballShotCount?: number; // Simulation-only counter for Lv 3 Haste double-cast every 2nd shot
   pendingDoubleCastGroupId?: number; // Links primary shot to delayed echo fireball
   pendingDoubleCastPrimaryHit?: boolean; // Disables echo homing if primary ball already hit
@@ -122,7 +189,7 @@ export interface PlayerState {
   shieldMaxCd: number;
   shieldTimer: number;
   shieldMaxDuration: number;
-  // Chosen match-locked Warlock Skill
+  // Chosen match-locked Warlock Skill (or Escalation Q Active Skill)
   skill: SkillKey | null;
   skillLocked: boolean;
   skillCd: number;
@@ -130,6 +197,9 @@ export interface PlayerState {
   stealthTimer: number;
   iceBlockTimer: number;
   rootedTimer: number;
+  chillTimer: number;
+  chillSlowMult: number;
+  secondWindUsed: boolean;
   // Bush stealth & custom model
   inBush: boolean;
   bushRevealTimer: number;
@@ -156,7 +226,7 @@ export interface PlayerState {
 export interface Projectile {
   id: number;
   ownerId: string;
-  kind: 'fireball' | 'root_orb';
+  kind: 'fireball' | 'root_orb' | 'swap_bolt';
   color: string;
   x: number;
   y: number;
@@ -171,11 +241,29 @@ export interface Projectile {
   reflectCooldown?: number; // Simulation-only brief lock to prevent 60Hz shield-to-shield traps
   supercharged: boolean; // True when dash-reflected, max-shield reflected, or lava-ball boosted
   hasSplash: boolean; // Lv 3 Fireball Size splash explosion
-  hasHoming: boolean; // Lv 3 Fireball Speed slight homing
+  hasHoming: boolean; // Lv 3 Fireball Speed slight homing or Homing Hex
+  homingTurnRate?: number; // Simulation-only custom homing turn rate (rad/s)
   homingScale?: number; // Simulation-only multiplier for homing effectiveness (reduced on echo casts)
   isEcho?: boolean; // Simulation-only flag for Lv 3 Haste delayed 2nd ball
   doubleCastGroupId?: number; // Simulation-only pair ID linking primary & echo balls
   lavaBoosted: boolean; // Passed through a Lava Ball modifier orb
+  // Escalation / Chaos Mutator projectile attributes
+  isSubProjectile?: boolean; // Cluster sparks never recursively split
+  isBoomerang?: boolean;
+  boomerangReturning?: boolean;
+  boomerangPeakDist?: number;
+  boomerangReturnSpeed?: number;
+  boomerangReturnKbMult?: number;
+  travelDist?: number;
+  ricochetsLeft?: number;
+  gravityRadius?: number;
+  gravityForce?: number;
+  frostSlow?: number;
+  frostDuration?: number;
+  clusterCount?: number;
+  dmgMult?: number;
+  kbMult?: number;
+  lifestealRatio?: number;
   trail: Array<{ x: number; y: number; r: number }>;
 }
 
@@ -186,6 +274,8 @@ export interface MeteorStrike {
   radius: number;
   timer: number;
   maxTimer: number;
+  ownerId?: string | null;
+  isSkillMeteor?: boolean;
 }
 
 export interface LavaPatch {
@@ -364,7 +454,12 @@ export type SoundCue =
   | 'blink'
   | 'iceBlock'
   | 'stealth'
-  | 'rootSnare';
+  | 'rootSnare'
+  | 'swap'
+  | 'detonate'
+  | 'cardPick'
+  | 'ricochet'
+  | 'frost';
 
 export interface NetworkSnapshot {
   tick: number;
@@ -380,6 +475,8 @@ export interface NetworkSnapshot {
   underdogMode: boolean;
   rebalance1v1: boolean;
   activeModifiers: RoundModifier[];
+  activeChaosMutator: ChaosMutatorId | null;
+  escalationDraft: EscalationDraftState | null;
   mayhemTriggered: boolean;
   isTiebreakerRound: boolean;
   skillSelectTimer: number;
@@ -416,6 +513,7 @@ export interface NetworkSnapshot {
     gold: number;
     upgrades: UpgradeLevels;
     sacrifices: PlayerSacrifices;
+    escalationCards: Partial<Record<EscalationCardId, number>>;
     fireballCd: number;
     fireballMaxCd: number;
     dashCd: number;
@@ -433,6 +531,8 @@ export interface NetworkSnapshot {
     stealthTimer: number;
     iceBlockTimer: number;
     rootedTimer: number;
+    chillTimer: number;
+    secondWindUsed: boolean;
     inBush: boolean;
     bushRevealTimer: number;
     invulnTimer: number;
@@ -446,7 +546,7 @@ export interface NetworkSnapshot {
   projectiles: Array<{
     id: number;
     ownerId: string;
-    kind: 'fireball' | 'root_orb';
+    kind: 'fireball' | 'root_orb' | 'swap_bolt';
     color: string;
     x: number;
     y: number;
@@ -462,6 +562,10 @@ export interface NetworkSnapshot {
     hasSplash: boolean;
     hasHoming: boolean;
     lavaBoosted: boolean;
+    isBoomerang?: boolean;
+    hasGravity?: boolean;
+    hasFrost?: boolean;
+    hasRicochet?: boolean;
   }>;
   meteors: MeteorStrike[];
   lavaPatches: LavaPatch[];

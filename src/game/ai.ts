@@ -1,12 +1,17 @@
 import {
   BALL_THROW_SPEED,
   BUSH_PROXIMITY_REVEAL,
+  DETONATE_RADIUS,
   FIREBALL_SPEED_BY_LEVEL,
   getUpgradePrice,
+  SKILL_METEOR_MAX_RANGE,
   UPGRADE_DEFS,
 } from './constants';
+import { getEscalationCardDef } from './escalation';
 import {
+  BotDifficulty,
   BushSegment,
+  EscalationCardId,
   FelhoundEntity,
   GamePhase,
   HotPotatoBall,
@@ -19,6 +24,58 @@ import {
   Projectile,
   UpgradeKey,
 } from './types';
+
+interface BotDifficultyProfile {
+  aimLeadFactor: number;
+  aimJitterRad: number;
+  shootDelayMin: number;
+  shootDelayRange: number;
+  shieldReactionChance: number;
+  dashReflectChance: number;
+  hazardWeightMult: number;
+  skillUseMult: number;
+  felhoundShieldChance: number;
+  felhoundLeadFactor: number;
+}
+
+export const BOT_DIFFICULTY_PROFILES: Record<BotDifficulty, BotDifficultyProfile> = {
+  high: {
+    aimLeadFactor: 0.65,
+    aimJitterRad: 0.11,
+    shootDelayMin: 0.22,
+    shootDelayRange: 0.42,
+    shieldReactionChance: 0.58,
+    dashReflectChance: 0.22,
+    hazardWeightMult: 1.0,
+    skillUseMult: 1.0,
+    felhoundShieldChance: 0.48,
+    felhoundLeadFactor: 0.6,
+  },
+  medium: {
+    aimLeadFactor: 0.46,
+    aimJitterRad: 0.19,
+    shootDelayMin: 0.34,
+    shootDelayRange: 0.52,
+    shieldReactionChance: 0.4,
+    dashReflectChance: 0.11,
+    hazardWeightMult: 0.82,
+    skillUseMult: 0.68,
+    felhoundShieldChance: 0.32,
+    felhoundLeadFactor: 0.45,
+  },
+  easy: {
+    aimLeadFactor: 0.28,
+    aimJitterRad: 0.3,
+    shootDelayMin: 0.48,
+    shootDelayRange: 0.64,
+    shieldReactionChance: 0.22,
+    dashReflectChance: 0.04,
+    hazardWeightMult: 0.62,
+    skillUseMult: 0.42,
+    felhoundShieldChance: 0.16,
+    felhoundLeadFactor: 0.3,
+  },
+};
 
 interface BotMemory {
   strafeDir: number;
@@ -64,8 +121,10 @@ export class BotController {
     lavaBalls: LavaBallEntity[] = [],
     bushes: BushSegment[] = [],
     hasFelhoundModifier = false,
-    powerups: PowerupPickup[] = []
+    powerups: PowerupPickup[] = [],
+    difficulty: BotDifficulty = 'high'
   ): PlayerInput {
+    const prof = BOT_DIFFICULTY_PROFILES[difficulty] ?? BOT_DIFFICULTY_PROFILES.high;
     const mem = this.getMem(bot.id);
     mem.strafeTimer -= dt;
     if (mem.strafeTimer <= 0) {
@@ -87,7 +146,8 @@ export class BotController {
         meteors,
         lavaPatches,
         lavaBalls,
-        bushes
+        bushes,
+        prof
       );
     }
 
@@ -170,7 +230,11 @@ export class BotController {
         mem.shieldReactionRoll = Math.random();
       }
 
-      if (bot.shieldCd <= 0 && imminentTime < 0.27 && mem.shieldReactionRoll < 0.58) {
+      if (
+        bot.shieldCd <= 0 &&
+        imminentTime < 0.27 &&
+        mem.shieldReactionRoll < prof.shieldReactionChance
+      ) {
         shield = true;
         if (target) {
           aimX = target.x;
@@ -179,7 +243,11 @@ export class BotController {
           aimX = imminentThreat.x;
           aimY = imminentThreat.y;
         }
-        if (bot.dashCd <= 0 && distFromCenter < safeRadius * 0.72 && mem.shieldReactionRoll < 0.22) {
+        if (
+          bot.dashCd <= 0 &&
+          distFromCenter < safeRadius * 0.72 &&
+          mem.shieldReactionRoll < prof.dashReflectChance
+        ) {
           dash = true;
           const dx = aimX - bot.x;
           const dy = aimY - bot.y;
@@ -194,8 +262,8 @@ export class BotController {
         const optA = Math.hypot(bot.x + perpX * 45, bot.y + perpY * 45);
         const optB = Math.hypot(bot.x - perpX * 45, bot.y - perpY * 45);
         const sideSign = optA < optB ? 1 : -1;
-        moveX += perpX * sideSign * 1.3;
-        moveY += perpY * sideSign * 1.3;
+        moveX += perpX * sideSign * 1.3 * prof.hazardWeightMult;
+        moveY += perpY * sideSign * 1.3 * prof.hazardWeightMult;
       }
     }
 
@@ -217,9 +285,10 @@ export class BotController {
       if (!shield) {
         const projSpeed = FIREBALL_SPEED_BY_LEVEL[bot.upgrades.fireballSpeed];
         const flightTime = Math.min(0.75, dist / projSpeed);
-        const jitterAngle = Math.sin(performance.now() * 0.0023 + bot.slotIndex * 2.1) * 0.11;
-        const predX = target.x + target.vx * flightTime * 0.65;
-        const predY = target.y + target.vy * flightTime * 0.65;
+        const jitterAngle =
+          Math.sin(performance.now() * 0.0023 + bot.slotIndex * 2.1) * prof.aimJitterRad;
+        const predX = target.x + target.vx * flightTime * prof.aimLeadFactor;
+        const predY = target.y + target.vy * flightTime * prof.aimLeadFactor;
         const baseAngle = Math.atan2(predY - bot.y, predX - bot.x) + jitterAngle;
         aimX = bot.x + Math.cos(baseAngle) * 200;
         aimY = bot.y + Math.sin(baseAngle) * 200;
@@ -227,7 +296,7 @@ export class BotController {
 
       if (bot.fireballCd <= 0 && mem.shootDelay <= 0) {
         fire = true;
-        mem.shootDelay = 0.22 + Math.random() * 0.42;
+        mem.shootDelay = prof.shootDelayMin + Math.random() * prof.shootDelayRange;
       }
     } else {
       aimX = 0;
@@ -252,8 +321,8 @@ export class BotController {
         const dx = bestPu.x - bot.x;
         const dy = bestPu.y - bot.y;
         const len = Math.hypot(dx, dy) || 1;
-        moveX += (dx / len) * 1.15;
-        moveY += (dy / len) * 1.15;
+        moveX += (dx / len) * 1.15 * prof.hazardWeightMult;
+        moveY += (dy / len) * 1.15 * prof.hazardWeightMult;
       }
     }
 
@@ -266,8 +335,8 @@ export class BotController {
       if (d < m.radius + bot.radius + 24) {
         inDangerMeteor = m.timer < 0.48;
         const len = d || 1;
-        moveX += (dx / len) * 2.1;
-        moveY += (dy / len) * 2.1;
+        moveX += (dx / len) * 2.1 * prof.hazardWeightMult;
+        moveY += (dy / len) * 2.1 * prof.hazardWeightMult;
       }
     }
     for (const lp of lavaPatches) {
@@ -276,8 +345,8 @@ export class BotController {
       const d = Math.hypot(dx, dy);
       if (d < lp.radius + bot.radius + 14) {
         const len = d || 1;
-        moveX += (dx / len) * 1.6;
-        moveY += (dy / len) * 1.6;
+        moveX += (dx / len) * 1.6 * prof.hazardWeightMult;
+        moveY += (dy / len) * 1.6 * prof.hazardWeightMult;
       }
     }
     for (const lb of lavaBalls) {
@@ -286,8 +355,8 @@ export class BotController {
       const d = Math.hypot(dx, dy);
       if (d < lb.radius + bot.radius + 45) {
         const len = d || 1;
-        moveX += (dx / len) * 1.9;
-        moveY += (dy / len) * 1.9;
+        moveX += (dx / len) * 1.9 * prof.hazardWeightMult;
+        moveY += (dy / len) * 1.9 * prof.hazardWeightMult;
       }
     }
     for (const b of bushes) {
@@ -299,8 +368,8 @@ export class BotController {
         Math.abs(dy) < b.height * 0.5 + bot.radius + 12
       ) {
         const len = Math.hypot(dx, dy) || 1;
-        moveX += (dx / len) * 1.4;
-        moveY += (dy / len) * 1.4;
+        moveX += (dx / len) * 1.4 * prof.hazardWeightMult;
+        moveY += (dy / len) * 1.4 * prof.hazardWeightMult;
       }
     }
 
@@ -315,20 +384,59 @@ export class BotController {
       } else if (bot.skill === 'ice_block') {
         if (
           inDangerMeteor ||
-          (imminentThreat && bot.shieldCd > 0.2 && imminentTime < 0.26)
+          (imminentThreat &&
+            bot.shieldCd > 0.2 &&
+            imminentTime < 0.26 &&
+            Math.random() < prof.skillUseMult)
         ) {
           skill = true;
         }
       } else if (bot.skill === 'stealth') {
-        if (target && (bot.hp < bot.maxHp * 0.65 || bestTargetDist > 210) && Math.random() < 0.03) {
+        if (
+          target &&
+          (bot.hp < bot.maxHp * 0.65 || bestTargetDist > 210) &&
+          Math.random() < 0.03 * prof.skillUseMult
+        ) {
           skill = true;
           fire = false;
         }
       } else if (bot.skill === 'root_orb') {
-        if (target && bestTargetDist < 290 && Math.random() < 0.04) {
+        if (target && bestTargetDist < 290 && Math.random() < 0.04 * prof.skillUseMult) {
           skill = true;
-          aimX = target.x + target.vx * 0.22;
-          aimY = target.y + target.vy * 0.22;
+          aimX = target.x + target.vx * 0.22 * prof.aimLeadFactor;
+          aimY = target.y + target.vy * 0.22 * prof.aimLeadFactor;
+        }
+      } else if (bot.skill === 'detonate') {
+        if (target) {
+          for (const proj of projectiles) {
+            if (proj.ownerId !== bot.id || proj.kind !== 'fireball') continue;
+            const dToTarget = Math.hypot(proj.x - target.x, proj.y - target.y);
+            if (dToTarget <= DETONATE_RADIUS * 0.92 && Math.random() < 0.35 * prof.skillUseMult) {
+              skill = true;
+              break;
+            }
+          }
+        }
+      } else if (bot.skill === 'swap') {
+        if (
+          target &&
+          bestTargetDist < 340 &&
+          ((distFromCenter > arenaRadius * 0.88 && Math.random() < 0.14 * prof.skillUseMult) ||
+            Math.random() < 0.024 * prof.skillUseMult)
+        ) {
+          skill = true;
+          aimX = target.x + target.vx * 0.18 * prof.aimLeadFactor;
+          aimY = target.y + target.vy * 0.18 * prof.aimLeadFactor;
+        }
+      } else if (bot.skill === 'meteor') {
+        if (
+          target &&
+          bestTargetDist < SKILL_METEOR_MAX_RANGE &&
+          Math.random() < 0.032 * prof.skillUseMult
+        ) {
+          skill = true;
+          aimX = target.x + target.vx * 0.55 * prof.aimLeadFactor;
+          aimY = target.y + target.vy * 0.55 * prof.aimLeadFactor;
         }
       }
     }
@@ -354,7 +462,8 @@ export class BotController {
     meteors: MeteorStrike[] = [],
     lavaPatches: LavaPatch[] = [],
     lavaBalls: LavaBallEntity[] = [],
-    bushes: BushSegment[] = []
+    bushes: BushSegment[] = [],
+    prof: BotDifficultyProfile = BOT_DIFFICULTY_PROFILES.high
   ): PlayerInput {
     let moveX = 0;
     let moveY = 0;
@@ -422,8 +531,8 @@ export class BotController {
 
       if (nearestRival) {
         const flightTime = Math.min(0.45, nearestRivalDist / BALL_THROW_SPEED);
-        aimX = nearestRival.x + nearestRival.vx * flightTime * 0.6;
-        aimY = nearestRival.y + nearestRival.vy * flightTime * 0.6;
+        aimX = nearestRival.x + nearestRival.vx * flightTime * prof.felhoundLeadFactor;
+        aimY = nearestRival.y + nearestRival.vy * flightTime * prof.felhoundLeadFactor;
 
         const wantToPass =
           (mem.ballHoldTimer > 1.25 && nearestRivalDist < 340) ||
@@ -468,7 +577,12 @@ export class BotController {
           const along = dx * nx + dy * ny;
           const perp = Math.abs(dx * -ny + dy * nx);
           if (along > 0 && along < 230 && perp < bot.radius + ball.radius + 18) {
-            if (isWarlockArena && bot.shieldCd <= 0 && along / bSpd < 0.24 && Math.random() < 0.48) {
+            if (
+              isWarlockArena &&
+              bot.shieldCd <= 0 &&
+              along / bSpd < 0.24 &&
+              Math.random() < prof.felhoundShieldChance
+            ) {
               shield = true;
               if (nearestRival) {
                 aimX = nearestRival.x;
@@ -477,8 +591,8 @@ export class BotController {
             } else {
               const px = -ny;
               const py = nx;
-              moveX += px * mem.strafeDir * 1.8;
-              moveY += py * mem.strafeDir * 1.8;
+              moveX += px * mem.strafeDir * 1.8 * prof.hazardWeightMult;
+              moveY += py * mem.strafeDir * 1.8 * prof.hazardWeightMult;
             }
           }
         }
@@ -504,8 +618,8 @@ export class BotController {
         const d = Math.hypot(dx, dy);
         if (d < m.radius + bot.radius + 22) {
           const len = d || 1;
-          moveX += (dx / len) * 2.0;
-          moveY += (dy / len) * 2.0;
+          moveX += (dx / len) * 2.0 * prof.hazardWeightMult;
+          moveY += (dy / len) * 2.0 * prof.hazardWeightMult;
         }
       }
       for (const lp of lavaPatches) {
@@ -514,8 +628,8 @@ export class BotController {
         const d = Math.hypot(dx, dy);
         if (d < lp.radius + bot.radius + 14) {
           const len = d || 1;
-          moveX += (dx / len) * 1.6;
-          moveY += (dy / len) * 1.6;
+          moveX += (dx / len) * 1.6 * prof.hazardWeightMult;
+          moveY += (dy / len) * 1.6 * prof.hazardWeightMult;
         }
       }
       for (const lb of lavaBalls) {
@@ -524,8 +638,8 @@ export class BotController {
         const d = Math.hypot(dx, dy);
         if (d < lb.radius + bot.radius + 42) {
           const len = d || 1;
-          moveX += (dx / len) * 1.9;
-          moveY += (dy / len) * 1.9;
+          moveX += (dx / len) * 1.9 * prof.hazardWeightMult;
+          moveY += (dy / len) * 1.9 * prof.hazardWeightMult;
         }
       }
       for (const b of bushes) {
@@ -537,8 +651,8 @@ export class BotController {
           Math.abs(dy) < b.height * 0.5 + bot.radius + 12
         ) {
           const len = Math.hypot(dx, dy) || 1;
-          moveX += (dx / len) * 1.3;
-          moveY += (dy / len) * 1.3;
+          moveX += (dx / len) * 1.3 * prof.hazardWeightMult;
+          moveY += (dy / len) * 1.3 * prof.hazardWeightMult;
         }
       }
 
@@ -555,7 +669,7 @@ export class BotController {
             skill = true;
           }
         } else if (bot.skill === 'root_orb') {
-          if (felhound && fDist < 220 && Math.random() < 0.08) {
+          if (felhound && fDist < 220 && Math.random() < 0.08 * prof.skillUseMult) {
             skill = true;
             aimX = felhound.x + felhound.vx * 0.16;
             aimY = felhound.y + felhound.vy * 0.16;
@@ -582,6 +696,55 @@ export class BotController {
     }
 
     return { moveX, moveY, aimX, aimY, fire, dash, shield, skill };
+  }
+
+  public chooseEscalationCard(
+    bot: PlayerState,
+    offeredCards: EscalationCardId[],
+    difficulty: BotDifficulty = 'high'
+  ): EscalationCardId {
+    if (offeredCards.length === 0) return 'swift_cast';
+    if (difficulty === 'easy') {
+      return offeredCards[Math.floor(Math.random() * offeredCards.length)];
+    }
+
+    let bestCard = offeredCards[0];
+    let bestScore = -Infinity;
+    const cards = bot.escalationCards ?? {};
+
+    for (const id of offeredCards) {
+      const def = getEscalationCardDef(id);
+      let score = 1.0 + Math.random() * (difficulty === 'medium' ? 0.85 : 0.45);
+      const current = cards[id] ?? 0;
+
+      // Favor active skill if bot doesn't have one yet, penalize replacing one needlessly
+      if (def.skillKey) {
+        score += bot.skill ? -0.35 : 0.65;
+      }
+      // Synergies
+      if (id === 'vampiric_flame' && ((cards.scattershot ?? 0) > 0 || (cards.twin_cast ?? 0) > 0)) {
+        score += 0.55;
+      }
+      if (id === 'frostbite' && ((cards.scattershot ?? 0) > 0 || (cards.boomerang ?? 0) > 0)) {
+        score += 0.45;
+      }
+      if (id === 'aegis_dash' && (cards.phase_dash ?? 0) > 0) {
+        score += 0.5;
+      }
+      if (id === 'second_wind' || id === 'twin_cast' || id === 'swift_cast' || id === 'heavy_core') {
+        score += 0.35;
+      }
+      if (current > 0 && current < def.maxStacks) {
+        score += 0.25;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestCard = id;
+      }
+    }
+
+    return bestCard;
   }
 
   public chooseShopUpgrades(bot: PlayerState): UpgradeKey[] {

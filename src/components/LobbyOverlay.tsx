@@ -3,7 +3,7 @@ import { ArrowLeft, Bot, Check, Copy, Link2, Play, Plus, Trash2, UserX } from 'l
 import {
   getDefaultScoreGoalForMode,
   getScorePresetsForMode,
-  isWarlockCombatMode,
+  isEscalationMode,
   PLAYER_COUNT_OPTIONS,
   PLAYER_PALETTES,
 } from '../game/constants';
@@ -76,17 +76,21 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   onLeave,
 }) => {
   const [copied, setCopied] = useState(false);
-  const canStart = isHost && members.length >= 2;
   const isFelhound = gameMode === 'felhound';
   const isLms = gameMode === 'lms';
-  const isCombatMode = isWarlockCombatMode(gameMode);
+  const isEscMode = isEscalationMode(gameMode);
+  const effectiveMaxPlayers = isEscMode ? 2 : maxPlayers;
+  const canStart = isHost && members.length >= 2 && members.length <= effectiveMaxPlayers;
   const presets = getScorePresetsForMode(gameMode);
   const humanCount = members.filter((m) => !m.isBot).length;
-  const modeLabel = isFelhound
-    ? 'Hungry Hungry Felhound'
-    : isLms
-      ? 'Last Man Standing'
-      : 'Warlock Arena';
+  const escalationDisabled = members.length > 2;
+  const modeLabel = isEscMode
+    ? '1v1 Escalation'
+    : isFelhound
+      ? 'Hungry Hungry Felhound'
+      : isLms
+        ? 'Last Man Standing'
+        : 'Warlock Arena';
 
   const localMember = members.find((m) => m.id === localPlayerId);
   const localColor = localMember?.color ?? PLAYER_PALETTES[0].color;
@@ -128,7 +132,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               Lobby: {lobbyName}
             </h1>
             <p className="mt-1 text-xs text-[#a89b90]">
-              {statusText} · {modeLabel} · {members.length}/{maxPlayers} Players · First to{' '}
+              {statusText} · {modeLabel} · {members.length}/{effectiveMaxPlayers} Players · First to{' '}
               {targetKills} {gameMode === 'warlock' ? 'kills' : 'wins'}
             </p>
           </div>
@@ -206,6 +210,25 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                 >
                   Felhound
                 </button>
+                <button
+                  type="button"
+                  disabled={escalationDisabled}
+                  title={
+                    escalationDisabled
+                      ? 'Remove extra players/bots to 2 or fewer to select 1v1 Escalation'
+                      : 'Strict 1v1 ROUNDS-style card-draft duel'
+                  }
+                  onClick={() => onChangeGameMode('escalation')}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+                    isEscMode
+                      ? 'bg-fuchsia-600/30 text-fuchsia-200'
+                      : escalationDisabled
+                        ? 'text-[#524844] cursor-not-allowed'
+                        : 'text-[#9c8f85] hover:text-[#f5efe6] cursor-pointer'
+                  }`}
+                >
+                  1v1 Escalation{escalationDisabled ? ' (2P max)' : ''}
+                </button>
               </div>
             ) : (
               <span className="text-sm font-semibold text-amber-200">{modeLabel}</span>
@@ -214,7 +237,11 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
 
           <div className="flex items-center gap-2">
             <span className="text-xs text-[#a89b90]">Size</span>
-            {isHost ? (
+            {isEscMode ? (
+              <span className="px-2.5 py-1 text-xs font-mono-num font-bold rounded border border-fuchsia-400/45 bg-fuchsia-600/20 text-fuchsia-200">
+                2P Locked
+              </span>
+            ) : isHost ? (
               <div className="flex items-center gap-1 p-1 bg-[#100d13] border border-[#2d2321] rounded-md">
                 {PLAYER_COUNT_OPTIONS.map((count) => {
                   const tooSmall = count < humanCount;
@@ -241,29 +268,30 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               </div>
             ) : (
               <span className="text-xs font-mono-num font-bold text-amber-300">
-                {maxPlayers} Players
+                {effectiveMaxPlayers} Players
               </span>
             )}
           </div>
         </div>
 
-        {/* Modular Arena Rules (Presets, Modifiers, Powerups, Skills, Underdog, 1v1 Rebalance) */}
-        {isCombatMode && (
-          <div className="mt-3.5 pb-3.5 border-b border-[#2c2120] space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#a89b90]">Arena Rules</span>
-              {!isHost && (
-                <span className="text-[11px] text-[#786d65]">Controlled by Host</span>
-              )}
-            </div>
-            <ArenaRulesPanel
-              matchOptions={matchOptions}
-              onChangeMatchOptions={(next) => onChangeMatchOptions(next)}
-              readOnly={!isHost}
-              idPrefix="lobby"
-            />
+        {/* Modular Arena Rules (Bot Difficulty, Presets, Escalation Cards, Chaos Mutators, Modifiers, Powerups, Skills) */}
+        <div className="mt-3.5 pb-3.5 border-b border-[#2c2120] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[#a89b90]">
+              {isFelhound ? 'Bot Settings' : 'Arena Rules'}
+            </span>
+            {!isHost && (
+              <span className="text-[11px] text-[#786d65]">Controlled by Host</span>
+            )}
           </div>
-        )}
+          <ArenaRulesPanel
+            gameMode={gameMode}
+            matchOptions={matchOptions}
+            onChangeMatchOptions={(next) => onChangeMatchOptions(next)}
+            readOnly={!isHost}
+            idPrefix="lobby"
+          />
+        </div>
 
         {/* Local Player Identity: Rename (persisted across sessions) + Custom Avatar Preview */}
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
@@ -304,10 +332,10 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
         {/* Connected Roster (displays each player's custom avatar with their mandatory color outline) */}
         <div
           className={`mt-3.5 ${
-            maxPlayers > 4 ? 'grid grid-cols-1 sm:grid-cols-2 gap-2' : 'space-y-2'
+            effectiveMaxPlayers > 4 ? 'grid grid-cols-1 sm:grid-cols-2 gap-2' : 'space-y-2'
           }`}
         >
-          {Array.from({ length: maxPlayers }).map((_, idx) => {
+          {Array.from({ length: effectiveMaxPlayers }).map((_, idx) => {
             const member = members[idx];
             if (!member) {
               return (
@@ -439,7 +467,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5">
-            {isHost && members.length < maxPlayers && (
+            {isHost && members.length < effectiveMaxPlayers && (
               <>
                 <button
                   type="button"
@@ -449,7 +477,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                   <Bot className="w-3.5 h-3.5" />
                   <span>+1 Bot</span>
                 </button>
-                {maxPlayers - members.length > 1 && (
+                {effectiveMaxPlayers - members.length > 1 && (
                   <button
                     type="button"
                     onClick={onFillAllBots}
@@ -468,9 +496,11 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                 onClick={onStartMatch}
                 className={`px-5 py-2.5 text-sm font-semibold rounded-md flex items-center gap-2 transition-colors whitespace-nowrap ${
                   canStart
-                    ? isFelhound
-                      ? 'bg-purple-600 hover:bg-purple-500 text-white cursor-pointer'
-                      : 'bg-orange-600 hover:bg-orange-500 text-white cursor-pointer'
+                    ? isEscMode
+                      ? 'bg-fuchsia-600 hover:bg-fuchsia-500 text-white cursor-pointer'
+                      : isFelhound
+                        ? 'bg-purple-600 hover:bg-purple-500 text-white cursor-pointer'
+                        : 'bg-orange-600 hover:bg-orange-500 text-white cursor-pointer'
                     : 'bg-[#261f22] text-[#786d65] cursor-not-allowed'
                 }`}
               >

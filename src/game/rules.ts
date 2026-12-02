@@ -20,6 +20,7 @@ import {
   UNDERDOG_BOUNTY_GOLD,
   UNDERDOG_KILL_DEFICIT,
 } from './constants';
+import { ComputedEscalationStats } from './escalation';
 import {
   PlayerSacrifices,
   PlayerState,
@@ -158,12 +159,27 @@ export function formatSacrificeTooltip(s?: Partial<PlayerSacrifices> | null): st
 
 // ============================================================================
 // Effective Arena Geometry Resolver (Base -15% Final + Optional 1v1 -30%)
+// Escalation uses tighter 1v1 initial ring, but shrinks LESS so the final ring
+// stays larger for Ricochet Ring & wild stacked projectile duels.
 // ============================================================================
+export const ESCALATION_MIN_RADIUS_MULT = 0.84; // ~207px final ring vs 173px in standard 1v1
+export const ESCALATION_SUDDEN_DEATH_MULT = 1.2; // ~133px sudden death min vs 78px in 1v1
+
 export function getEffectiveArenaSizeConfig(
   playerCapacity: number,
-  rebalance1v1: boolean
+  rebalance1v1: boolean,
+  isEscalation = false
 ): ArenaSizeConfig {
   const base = getArenaSizeConfig(playerCapacity);
+  if (isEscalation) {
+    return {
+      initialRadius: Math.round(base.initialRadius * REBALANCE_1V1_MAP_MULT),
+      minRadius: Math.round(base.minRadius * ESCALATION_MIN_RADIUS_MULT),
+      suddenDeathMinRadius: Math.round(base.suddenDeathMinRadius * ESCALATION_SUDDEN_DEATH_MULT),
+      felhoundRadius: Math.round(base.felhoundRadius * REBALANCE_1V1_MAP_MULT),
+      shrinkDuration: base.shrinkDuration,
+    };
+  }
   if (!rebalance1v1) return base;
   return {
     initialRadius: Math.round(base.initialRadius * REBALANCE_1V1_MAP_MULT),
@@ -337,17 +353,29 @@ export function computeUnderdogBountyGold(
 export function applyPlayerDerivedStats(
   p: PlayerState,
   rebalance1v1: boolean,
-  opts?: { isFelhoundMod?: boolean; isFelhoundPhase?: boolean }
+  opts?: {
+    isFelhoundMod?: boolean;
+    isFelhoundPhase?: boolean;
+    escalationStats?: ComputedEscalationStats | null;
+  }
 ): void {
   const isFelhoundMod = Boolean(opts?.isFelhoundMod);
   const isFelhoundPhase = Boolean(opts?.isFelhoundPhase);
+  const esc = opts?.escalationStats ?? null;
   p.maxHp = getEffectiveMaxHp(p.upgrades, p.sacrifices);
-  p.fireballMaxCd = isFelhoundPhase
+  const baseFireballCd = isFelhoundPhase
     ? BALL_PASS_COOLDOWN
     : getEffectiveFireballCd(p.upgrades, p.sacrifices, rebalance1v1, isFelhoundMod);
-  p.dashMaxCd = getEffectiveDashCd(p.upgrades, p.sacrifices, rebalance1v1, isFelhoundPhase);
-  p.shieldMaxCd = getEffectiveShieldCd(p.upgrades, p.sacrifices, rebalance1v1, isFelhoundPhase);
-  p.shieldMaxDuration = getEffectiveShieldDuration(p.upgrades, rebalance1v1);
+  p.fireballMaxCd =
+    esc && !isFelhoundPhase && !isFelhoundMod
+      ? round2(Math.max(0.32, baseFireballCd * esc.fireballCdMult))
+      : baseFireballCd;
+  const baseDashCd = getEffectiveDashCd(p.upgrades, p.sacrifices, rebalance1v1, isFelhoundPhase);
+  p.dashMaxCd = esc ? round2(Math.max(0.55, baseDashCd * esc.dashCdMult)) : baseDashCd;
+  const baseShieldCd = getEffectiveShieldCd(p.upgrades, p.sacrifices, rebalance1v1, isFelhoundPhase);
+  p.shieldMaxCd = esc ? round2(Math.max(1.1, baseShieldCd * esc.shieldCdMult)) : baseShieldCd;
+  const baseShieldDur = getEffectiveShieldDuration(p.upgrades, rebalance1v1);
+  p.shieldMaxDuration = esc ? round2(Math.min(1.4, baseShieldDur * esc.shieldDurMult)) : baseShieldDur;
   if (p.skill) {
     p.skillMaxCd = getEffectiveSkillCd(p.skill, p.sacrifices);
   }

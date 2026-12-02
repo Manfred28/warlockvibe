@@ -4,7 +4,7 @@ import {
   createDefaultMatchOptions,
   getDefaultScoreGoalForMode,
   getScorePresetsForMode,
-  isWarlockCombatMode,
+  isEscalationMode,
   PLAYER_COUNT_OPTIONS,
   PLAYER_PALETTES,
 } from '../game/constants';
@@ -76,17 +76,24 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     setTargetScore(getDefaultScoreGoalForMode(nextMode));
   };
 
-  const isCombatMode = isWarlockCombatMode(gameMode);
+  const isEscMode = isEscalationMode(gameMode);
   const scorePresets = getScorePresetsForMode(gameMode);
   const scoreUnitLabel =
-    gameMode === 'warlock' ? 'Kills to Win' : gameMode === 'lms' ? 'Round Wins to Win' : 'Rounds to Win';
+    gameMode === 'warlock'
+      ? 'Kills to Win'
+      : gameMode === 'lms'
+        ? 'Round Wins to Win'
+        : 'Rounds to Win';
   const modeDisplayName =
     gameMode === 'warlock'
       ? 'Warlock Arena'
       : gameMode === 'lms'
         ? 'Last Man Standing'
-        : 'Hungry Hungry Felhound';
-  const botCount = maxPlayers - 1;
+        : isEscMode
+          ? '1v1 Escalation'
+          : 'Hungry Hungry Felhound';
+  const effectivePlayers = isEscMode ? 2 : maxPlayers;
+  const botCount = effectivePlayers - 1;
 
   const handleLobbySubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,6 +269,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             >
               Hungry Hungry Felhound
             </button>
+            <button
+              type="button"
+              onClick={() => handleSelectGameMode('escalation')}
+              className={`px-3.5 py-2 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap ${
+                isEscMode
+                  ? 'bg-fuchsia-600/30 text-fuchsia-200 border border-fuchsia-400/60'
+                  : 'text-[#a5988d] hover:text-[#f5efe6] border border-transparent'
+              }`}
+            >
+              1v1 Escalation
+            </button>
           </div>
 
           {/* Two-column crisp obsidian panel */}
@@ -270,14 +288,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <div className="md:col-span-6 bg-[#141017]/95 border border-[#3a2a24] rounded-lg p-5 flex flex-col justify-between">
               <div>
                 <h2 className="font-display text-lg font-bold text-[#f5efe6] tracking-wide">
-                  Skirmish vs {botCount} Bots
+                  {isEscMode ? '1v1 Escalation vs Bot' : `Skirmish vs ${botCount} Bots`}
                 </h2>
                 <p className="mt-1 text-xs text-[#b2a69c] leading-relaxed">
-                  {gameMode === 'felhound'
-                    ? `Standalone Hungry Hungry Felhound against ${botCount} AI bots. Kite the hound, pass the ball, no shield—last warlock standing wins each round.`
-                    : gameMode === 'lms'
-                      ? `${maxPlayers}-warlock Last Man Standing. Kills still grant +1g for upgrades, but only the last survivor scores a victory point.`
-                      : `Classic ${maxPlayers}-warlock lava arena against ${botCount} AI bots with between-round upgrades.`}
+                  {isEscMode
+                    ? 'Strict 1v1 card-draft duel! Both duelists pick an opening upgrade; after each round the loser chooses 1 of 3 escalating perks.'
+                    : gameMode === 'felhound'
+                      ? `Standalone Hungry Hungry Felhound against ${botCount} AI bots. Kite the hound, pass the ball, no shield—last warlock standing wins each round.`
+                      : gameMode === 'lms'
+                        ? `${maxPlayers}-warlock Last Man Standing. Kills still grant +1g for upgrades, but only the last survivor scores a victory point.`
+                        : `Classic ${maxPlayers}-warlock lava arena against ${botCount} AI bots with between-round upgrades.`}
                 </p>
 
                 <div className="mt-3.5 space-y-3">
@@ -311,24 +331,30 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                       <label className="block text-xs text-[#a5988d] mb-1">
                         Arena Size
                       </label>
-                      <div className="flex items-center gap-1.5">
-                        {PLAYER_COUNT_OPTIONS.map((count) => (
-                          <button
-                            key={count}
-                            type="button"
-                            onClick={() => setMaxPlayers(count)}
-                            className={`flex-1 py-1.5 text-xs font-mono-num font-semibold rounded-md border transition-colors cursor-pointer ${
-                              maxPlayers === count
-                                ? gameMode === 'felhound'
-                                  ? 'bg-purple-600/25 border-purple-400 text-purple-200'
-                                  : 'bg-orange-600/25 border-orange-500 text-amber-200'
-                                : 'bg-[#0d0a10] border-[#2d2321] text-[#a5988d] hover:text-[#f5efe6]'
-                            }`}
-                          >
-                            {count}P
-                          </button>
-                        ))}
-                      </div>
+                      {isEscMode ? (
+                        <div className="py-1.5 px-2.5 text-xs font-mono-num font-semibold rounded-md border border-fuchsia-400/50 bg-fuchsia-600/20 text-fuchsia-200 text-center">
+                          2P Duel (Locked)
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          {PLAYER_COUNT_OPTIONS.map((count) => (
+                            <button
+                              key={count}
+                              type="button"
+                              onClick={() => setMaxPlayers(count)}
+                              className={`flex-1 py-1.5 text-xs font-mono-num font-semibold rounded-md border transition-colors cursor-pointer ${
+                                maxPlayers === count
+                                  ? gameMode === 'felhound'
+                                    ? 'bg-purple-600/25 border-purple-400 text-purple-200'
+                                    : 'bg-orange-600/25 border-orange-500 text-amber-200'
+                                  : 'bg-[#0d0a10] border-[#2d2321] text-[#a5988d] hover:text-[#f5efe6]'
+                              }`}
+                            >
+                              {count}P
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -343,9 +369,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                             onClick={() => setTargetScore(val)}
                             className={`flex-1 py-1.5 text-xs font-mono-num font-semibold rounded-md border transition-colors cursor-pointer ${
                               targetScore === val
-                                ? gameMode === 'felhound'
-                                  ? 'bg-purple-600/25 border-purple-400 text-purple-200'
-                                  : 'bg-orange-600/25 border-orange-500 text-amber-200'
+                                ? isEscMode
+                                  ? 'bg-fuchsia-600/25 border-fuchsia-400 text-fuchsia-200'
+                                  : gameMode === 'felhound'
+                                    ? 'bg-purple-600/25 border-purple-400 text-purple-200'
+                                    : 'bg-orange-600/25 border-orange-500 text-amber-200'
                                 : 'bg-[#0d0a10] border-[#2d2321] text-[#a5988d] hover:text-[#f5efe6]'
                             }`}
                           >
@@ -356,16 +384,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     </div>
                   </div>
 
-                  {isCombatMode && (
-                    <div className="pt-0.5">
-                      <ArenaRulesPanel
-                        matchOptions={matchOptions}
-                        onChangeMatchOptions={setMatchOptions}
-                        compact
-                        idPrefix="title"
-                      />
-                    </div>
-                  )}
+                  <div className="pt-0.5">
+                    <ArenaRulesPanel
+                      gameMode={gameMode}
+                      matchOptions={matchOptions}
+                      onChangeMatchOptions={setMatchOptions}
+                      compact
+                      idPrefix="title"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -381,18 +408,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   )
                 }
                 className={`mt-4 w-full py-3 px-4 text-white font-semibold text-sm rounded-md transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
-                  gameMode === 'felhound'
-                    ? 'bg-purple-600 hover:bg-purple-500 active:bg-purple-700'
-                    : 'bg-orange-600 hover:bg-orange-500 active:bg-orange-700'
+                  isEscMode
+                    ? 'bg-fuchsia-600 hover:bg-fuchsia-500 active:bg-fuchsia-700'
+                    : gameMode === 'felhound'
+                      ? 'bg-purple-600 hover:bg-purple-500 active:bg-purple-700'
+                      : 'bg-orange-600 hover:bg-orange-500 active:bg-orange-700'
                 }`}
               >
                 <Swords className="w-4 h-4 shrink-0" />
                 <span>
-                  {gameMode === 'felhound'
-                    ? `Play Felhound vs ${botCount} Bots`
-                    : gameMode === 'lms'
-                      ? `Play Last Man Standing vs ${botCount} Bots`
-                      : `Play Warlock vs ${botCount} Bots`}
+                  {isEscMode
+                    ? 'Play 1v1 Escalation vs Bot'
+                    : gameMode === 'felhound'
+                      ? `Play Felhound vs ${botCount} Bots`
+                      : gameMode === 'lms'
+                        ? `Play Last Man Standing vs ${botCount} Bots`
+                        : `Play Warlock vs ${botCount} Bots`}
                 </span>
               </button>
             </div>
@@ -467,7 +498,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
                 <p className="mt-3.5 text-xs text-[#9e9186] leading-relaxed">
                   {lobbyAction === 'create'
-                    ? `Creates a ${maxPlayers}-player ${modeDisplayName} lobby (first to ${targetScore} ${gameMode === 'warlock' ? 'kills' : 'wins'}). You can adjust mode, player count, rules, presets, bots, or your custom avatar inside the lobby.`
+                    ? `Creates a ${effectivePlayers}-player ${modeDisplayName} lobby (first to ${targetScore} ${gameMode === 'warlock' ? 'kills' : 'wins'}). You can adjust mode, player count, rules, presets, bots, or your custom avatar inside the lobby.`
                     : 'Enter the host lobby name and password to connect directly over WebRTC DataChannels — your custom avatar and sacrifices sync automatically to peers.'}
                 </p>
 
@@ -487,7 +518,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <Users className="w-4 h-4 shrink-0" />
                 <span>
                   {lobbyAction === 'create'
-                    ? `Create ${gameMode === 'felhound' ? 'Felhound' : gameMode === 'lms' ? 'LMS' : 'Warlock'} Lobby (${maxPlayers}P)`
+                    ? `Create ${isEscMode ? '1v1 Escalation' : gameMode === 'felhound' ? 'Felhound' : gameMode === 'lms' ? 'LMS' : 'Warlock'} Lobby (${effectivePlayers}P)`
                     : 'Join Private Lobby'}
                 </span>
               </button>

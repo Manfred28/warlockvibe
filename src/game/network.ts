@@ -18,6 +18,7 @@ import { MqttRoomRelay } from './mqttRelay';
 import { createDefaultSacrifices, normalizeSacrifices } from './rules';
 import { SnapshotPacker, SnapshotUnpacker } from './snapshotCodec';
 import {
+  EscalationCardId,
   GameMode,
   LobbyMember,
   MatchOptions,
@@ -67,6 +68,7 @@ export interface NetworkCallbacks {
   onShopBuy: (peerId: string, key: UpgradeKey) => void;
   onShopReady: (peerId: string, ready: boolean) => void;
   onSkillSelect: (peerId: string, skill: SkillKey) => void;
+  onEscalationPick?: (peerId: string, cardId: EscalationCardId) => void;
   onAvatarUpdate: (playerId: string, avatarUrl: string | null) => void;
   onStatusChange: (status: string) => void;
   onRoleChange?: (isHost: boolean) => void;
@@ -160,6 +162,7 @@ export class P2PNetworkManager {
   private actBuy: MessageAction<JsonValue> | null = null;
   private actReady: MessageAction<JsonValue> | null = null;
   private actSkill: MessageAction<JsonValue> | null = null;
+  private actEscPick: MessageAction<JsonValue> | null = null;
   private actAvatar: MessageAction<JsonValue> | null = null;
   private actLeave: MessageAction<JsonValue> | null = null;
   private actPing: MessageAction<JsonValue> | null = null;
@@ -541,6 +544,7 @@ export class P2PNetworkManager {
       this.actBuy = this.room.makeAction<JsonValue>('buy');
       this.actReady = this.room.makeAction<JsonValue>('ready');
       this.actSkill = this.room.makeAction<JsonValue>('skill');
+      this.actEscPick = this.room.makeAction<JsonValue>('esc_pick');
       this.actAvatar = this.room.makeAction<JsonValue>('avatar');
       this.actLeave = this.room.makeAction<JsonValue>('leave');
       this.actPing = this.room.makeAction<JsonValue>('ping');
@@ -578,6 +582,7 @@ export class P2PNetworkManager {
       bindAction('buy', this.actBuy);
       bindAction('ready', this.actReady);
       bindAction('skill', this.actSkill);
+      bindAction('esc_pick', this.actEscPick);
       bindAction('avatar', this.actAvatar);
       bindAction('leave', this.actLeave);
       bindAction('ping', this.actPing);
@@ -801,8 +806,12 @@ export class P2PNetworkManager {
     return this.avatars.get(playerId);
   }
 
+  public getEffectiveCapacity(): number {
+    return this.gameMode === 'escalation' ? 2 : this.maxPlayers;
+  }
+
   public addBot(): void {
-    if (!this.isHost || this.members.length >= this.maxPlayers) return;
+    if (!this.isHost || this.members.length >= this.getEffectiveCapacity()) return;
     const existingBotCount = this.members.filter((m) => m.isBot).length;
     const botName = BOT_NAMES[existingBotCount % BOT_NAMES.length];
     this.members.push({
@@ -819,9 +828,10 @@ export class P2PNetworkManager {
   }
 
   public fillAllBots(): void {
-    if (!this.isHost || this.members.length >= this.maxPlayers) return;
+    const cap = this.getEffectiveCapacity();
+    if (!this.isHost || this.members.length >= cap) return;
     let added = 0;
-    while (this.members.length < this.maxPlayers) {
+    while (this.members.length < cap) {
       const existingBotCount = this.members.filter((m) => m.isBot).length;
       const botName = BOT_NAMES[existingBotCount % BOT_NAMES.length];
       this.members.push({
@@ -847,7 +857,7 @@ export class P2PNetworkManager {
   }
 
   public setMaxPlayers(count: PlayerCountOption): void {
-    if (!this.isHost) return;
+    if (!this.isHost || this.gameMode === 'escalation') return;
     const humanCount = this.members.filter((m) => !m.isBot).length;
     if (count < humanCount) return;
     this.maxPlayers = count;
@@ -863,6 +873,7 @@ export class P2PNetworkManager {
 
   public setGameMode(gameMode: GameMode): void {
     if (!this.isHost) return;
+    if (gameMode === 'escalation' && this.members.length > 2) return;
     this.gameMode = gameMode;
     this.targetKills = getDefaultScoreGoalForMode(gameMode);
     this.broadcastLobby(false);
@@ -883,6 +894,10 @@ export class P2PNetworkManager {
         ...this.matchOptions.enabledModifiers,
         ...(opts.enabledModifiers ?? {}),
       },
+      enabledChaosMutators: {
+        ...this.matchOptions.enabledChaosMutators,
+        ...(opts.enabledChaosMutators ?? {}),
+      },
       enabledPowerups: {
         ...this.matchOptions.enabledPowerups,
         ...(opts.enabledPowerups ?? {}),
@@ -890,6 +905,10 @@ export class P2PNetworkManager {
       enabledSkills: {
         ...this.matchOptions.enabledSkills,
         ...(opts.enabledSkills ?? {}),
+      },
+      enabledEscalationCards: {
+        ...this.matchOptions.enabledEscalationCards,
+        ...(opts.enabledEscalationCards ?? {}),
       },
     });
     this.broadcastLobby(false);
@@ -978,6 +997,11 @@ export class P2PNetworkManager {
     this.sendControl('skill', { playerId: this.localId, skill }, this.getHostRtcTarget());
   }
 
+  public sendEscalationPick(cardId: EscalationCardId): void {
+    if (this.isHost) return;
+    this.sendControl('esc_pick', { playerId: this.localId, cardId }, this.getHostRtcTarget());
+  }
+
   public disconnect(): void {
     if (this.beforeUnloadHandler) {
       window.removeEventListener('beforeunload', this.beforeUnloadHandler);
@@ -1014,6 +1038,7 @@ export class P2PNetworkManager {
     this.actBuy = null;
     this.actReady = null;
     this.actSkill = null;
+    this.actEscPick = null;
     this.actAvatar = null;
     this.actLeave = null;
     this.actPing = null;
@@ -1269,6 +1294,8 @@ export class P2PNetworkManager {
         return this.actReady;
       case 'skill':
         return this.actSkill;
+      case 'esc_pick':
+        return this.actEscPick;
       case 'avatar':
         return this.actAvatar;
       case 'leave':
@@ -1553,7 +1580,7 @@ export class P2PNetworkManager {
             this.updateStatusDisplay();
             break;
           }
-          if (this.members.length < this.maxPlayers) {
+          if (this.members.length < this.getEffectiveCapacity()) {
             this.members.push({
               id: pid,
               name: incomingName,
@@ -1566,6 +1593,12 @@ export class P2PNetworkManager {
               sacrifices: incomingSacrifices ?? createDefaultSacrifices(),
             });
             this.reassignSlots();
+          } else if (this.gameMode === 'escalation') {
+            this.sendControl('kick', {
+              targetId: pid,
+              reason: 'Lobby is locked to 2 players for 1v1 Escalation.',
+            });
+            break;
           }
           this.connected = true;
           this.broadcastLobby(false);
@@ -1780,6 +1813,14 @@ export class P2PNetworkManager {
         const msg = data as { playerId?: string; skill: SkillKey };
         if (msg?.skill) {
           this.callbacks.onSkillSelect(msg.playerId || senderId, msg.skill);
+        }
+        break;
+      }
+      case 'esc_pick': {
+        if (!this.isHost) return;
+        const msg = data as { playerId?: string; cardId?: EscalationCardId };
+        if (msg?.cardId) {
+          this.callbacks.onEscalationPick?.(msg.playerId || senderId, msg.cardId);
         }
         break;
       }

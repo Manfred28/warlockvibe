@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
+import { EscalationDraftOverlay } from './components/EscalationDraftOverlay';
 import { GameHud, HudState } from './components/GameHud';
 import { LobbyOverlay } from './components/LobbyOverlay';
 import { MatchOverModal, PauseModal } from './components/MatchOverModal';
@@ -34,6 +35,7 @@ import { WarlockRenderer } from './game/renderer';
 import { normalizeSacrifices } from './game/rules';
 import { sound } from './game/sound';
 import {
+  EscalationCardId,
   GameMode,
   GamePhase,
   LobbyMember,
@@ -221,6 +223,7 @@ export default function App() {
       roundNumber: engine.roundNumber,
       targetKills: engine.targetKills,
       activeModifiers: [...engine.activeModifiers],
+      activeChaosMutator: engine.activeChaosMutator,
       mayhemTriggered: engine.mayhemTriggered,
       isTiebreakerRound: engine.isTiebreakerRound,
       powerupsEnabled: engine.powerupsEnabled && !engine.isTiebreakerRound,
@@ -238,6 +241,7 @@ export default function App() {
         ...p,
         upgrades: { ...p.upgrades },
         sacrifices: { ...p.sacrifices },
+        escalationCards: { ...p.escalationCards },
       })),
       localPlayerId: localPlayerIdRef.current,
       killFeed: [...engine.killFeed],
@@ -245,7 +249,11 @@ export default function App() {
     if (engine.phase !== phaseRef.current && phaseRef.current !== 'TITLE' && phaseRef.current !== 'LOBBY') {
       syncPhase(engine.phase);
     }
-    if (engine.phase === 'SHOP' || engine.phase === 'SKILL_SELECT') {
+    if (
+      engine.phase === 'SHOP' ||
+      engine.phase === 'SKILL_SELECT' ||
+      engine.phase === 'ESCALATION_DRAFT'
+    ) {
       setShopTick((t) => t + 1);
     }
     diagnostics.recordHudRefresh(performance.now() - t0);
@@ -320,6 +328,9 @@ export default function App() {
       },
       onSkillSelect: (peerId, skill) => {
         engineRef.current.selectSkill(peerId, skill);
+      },
+      onEscalationPick: (peerId, cardId) => {
+        engineRef.current.selectEscalationCard(peerId, cardId);
       },
       onAvatarUpdate: (playerId, url) => {
         engineRef.current.setPlayerAvatar(playerId, url);
@@ -413,7 +424,7 @@ export default function App() {
       setMatchOptions(options);
       localPlayerIdRef.current = 'solo-human';
 
-      const botCount = Math.max(1, capacity - 1);
+      const botCount = mode === 'escalation' ? 1 : Math.max(1, capacity - 1);
       const members: LobbyMember[] = [
         {
           id: 'solo-human',
@@ -599,6 +610,23 @@ export default function App() {
     [refreshHudFromEngine]
   );
 
+  const handleEscalationPick = useCallback(
+    (cardId: EscalationCardId) => {
+      sound.unlock();
+      const engine = engineRef.current;
+      if (!engine.isRemoteClient) {
+        if (engine.selectEscalationCard(localPlayerIdRef.current, cardId)) {
+          sound.play('cardPick');
+          refreshHudFromEngine();
+        }
+      } else {
+        netRef.current?.sendEscalationPick(cardId);
+        sound.play('cardPick');
+      }
+    },
+    [refreshHudFromEngine]
+  );
+
   const handleBuyUpgrade = useCallback(
     (key: UpgradeKey) => {
       sound.unlock();
@@ -737,6 +765,7 @@ export default function App() {
   // Isolated 60Hz fixed-timestep simulation + requestAnimationFrame render loop
   useEffect(() => {
     const isCanvasActive =
+      phase === 'ESCALATION_DRAFT' ||
       phase === 'SKILL_SELECT' ||
       phase === 'PLAYING' ||
       phase === 'FELHOUND' ||
@@ -1038,6 +1067,19 @@ export default function App() {
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0e0b0f]">
       <canvas ref={canvasRef} className="block w-full h-full cursor-crosshair" />
+
+      {phase === 'ESCALATION_DRAFT' && engine.escalationDraft && (
+        <EscalationDraftOverlay
+          players={engine.players}
+          localPlayerId={localPlayerIdRef.current}
+          draft={engine.escalationDraft}
+          targetWins={engine.targetKills}
+          roundNumber={engine.roundNumber}
+          isHost={canHostReturnToLobby}
+          onPickCard={handleEscalationPick}
+          onReturnToLobby={handleReturnToLobby}
+        />
+      )}
 
       {phase === 'SKILL_SELECT' && (
         <SkillSelectOverlay

@@ -147,6 +147,30 @@ class SoundManager {
         this.playTone(ctx, t, 'triangle', 260, 520, 0.15, 0.14);
         this.playTone(ctx, t + 0.05, 'sawtooth', 195, 130, 0.2, 0.11);
         break;
+
+      case 'swap':
+        this.playTone(ctx, t, 'sine', 420, 1380, 0.14, 0.15);
+        this.playTone(ctx, t + 0.05, 'triangle', 1380, 520, 0.16, 0.13);
+        break;
+
+      case 'detonate':
+        this.playTone(ctx, t, 'sawtooth', 185, 48, 0.24, 0.22);
+        this.playNoiseBurst(ctx, t, 0.22, 1350, 210, 0.22);
+        break;
+
+      case 'cardPick':
+        this.playTone(ctx, t, 'triangle', 523, 784, 0.12, 0.13);
+        this.playTone(ctx, t + 0.06, 'sine', 784, 1174, 0.16, 0.12);
+        break;
+
+      case 'ricochet':
+        this.playTone(ctx, t, 'triangle', 880, 1520, 0.09, 0.12);
+        break;
+
+      case 'frost':
+        this.playTone(ctx, t, 'sine', 1320, 880, 0.14, 0.1);
+        this.playNoiseBurst(ctx, t, 0.1, 4200, 1800, 0.08);
+        break;
     }
   }
 

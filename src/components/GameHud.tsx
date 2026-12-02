@@ -1,8 +1,10 @@
 import React from 'react';
 import {
+  ArrowLeftRight,
   CircleDot,
   EyeOff,
   Flame,
+  Orbit,
   Pause,
   Shield,
   Snowflake,
@@ -14,10 +16,14 @@ import {
 import {
   getSkillDef,
   hasBountyForViewer,
+  isEscalationMode,
   isPlayerUnderdog,
   MODIFIER_META,
 } from '../game/constants';
+import { getChaosMutatorDef, getEscalationCardDef } from '../game/escalation';
 import {
+  ChaosMutatorId,
+  EscalationCardId,
   GameMode,
   GamePhase,
   KillFeedItem,
@@ -34,6 +40,7 @@ export interface HudState {
   roundNumber: number;
   targetKills: number;
   activeModifiers: RoundModifier[];
+  activeChaosMutator: ChaosMutatorId | null;
   mayhemTriggered: boolean;
   isTiebreakerRound: boolean;
   powerupsEnabled: boolean;
@@ -57,6 +64,9 @@ const SKILL_ICON: Record<SkillKey, React.ReactNode> = {
   ice_block: <Snowflake className="w-4 h-4" />,
   root_orb: <CircleDot className="w-4 h-4" />,
   blink: <Zap className="w-4 h-4" />,
+  detonate: <Flame className="w-4 h-4" />,
+  swap: <ArrowLeftRight className="w-4 h-4" />,
+  meteor: <Orbit className="w-4 h-4" />,
 };
 
 interface GameHudProps {
@@ -76,11 +86,13 @@ export const GameHud: React.FC<GameHudProps> = ({
   const isFelhound = hud.phase === 'FELHOUND';
   const isStandaloneFelhound = hud.gameMode === 'felhound';
   const isLms = hud.gameMode === 'lms';
+  const isEscalation = isEscalationMode(hud.gameMode);
+  const chaosDef = getChaosMutatorDef(hud.activeChaosMutator);
   const isLargeRoster = hud.players.length > 4;
   const hasFelhoundMod = !isFelhound && hud.activeModifiers.includes('felhound_arena');
   const passMode = isFelhound || hasFelhoundMod;
   const localHoldsBall = passMode && hud.ballHolderId === hud.localPlayerId;
-  const underdogActive = hud.underdogMode && !hud.isTiebreakerRound && !isFelhound;
+  const underdogActive = hud.underdogMode && !hud.isTiebreakerRound && !isFelhound && !isEscalation;
   const localIsUnderdog = local ? isPlayerUnderdog(local, hud.players, underdogActive) : false;
 
   const sortedPlayers = [...hud.players].sort((a, b) => {
@@ -92,7 +104,7 @@ export const GameHud: React.FC<GameHudProps> = ({
     if (isFelhound) {
       if (a.alive !== b.alive) return a.alive ? -1 : 1;
     }
-    if (isLms) {
+    if (isLms || isEscalation) {
       if (b.wins !== a.wins) return b.wins - a.wins;
       return b.kills - a.kills;
     }
@@ -111,24 +123,28 @@ export const GameHud: React.FC<GameHudProps> = ({
         >
           <div className="flex items-center justify-between text-[11px] text-[#9e9186] pb-1.5 mb-1.5 border-b border-[#291f1e]">
             <span>
-              {isStandaloneFelhound
-                ? `Round ${hud.roundNumber}`
-                : isFelhound
-                  ? 'Hungry Hungry Felhound'
-                  : hud.isTiebreakerRound
-                    ? 'Sudden Death Tiebreaker'
-                    : isLms
-                      ? `LMS · Round ${hud.roundNumber}`
-                      : `Round ${hud.roundNumber}`}
+              {isEscalation
+                ? `1v1 Escalation · R${hud.roundNumber}`
+                : isStandaloneFelhound
+                  ? `Round ${hud.roundNumber}`
+                  : isFelhound
+                    ? 'Hungry Hungry Felhound'
+                    : hud.isTiebreakerRound
+                      ? 'Sudden Death Tiebreaker'
+                      : isLms
+                        ? `LMS · Round ${hud.roundNumber}`
+                        : `Round ${hud.roundNumber}`}
             </span>
             <span className="font-mono-num">
-              {isStandaloneFelhound || isLms
-                ? `Goal ${hud.targetKills} Wins`
-                : isFelhound
-                  ? 'Survivors'
-                  : hud.isTiebreakerRound
-                    ? 'Finalists'
-                    : `Goal ${hud.targetKills}`}
+              {isEscalation
+                ? `First to ${hud.targetKills}`
+                : isStandaloneFelhound || isLms
+                  ? `Goal ${hud.targetKills} Wins`
+                  : isFelhound
+                    ? 'Survivors'
+                    : hud.isTiebreakerRound
+                      ? 'Finalists'
+                      : `Goal ${hud.targetKills}`}
             </span>
           </div>
           <div className={isLargeRoster ? 'space-y-1' : 'space-y-1.5'}>
@@ -137,7 +153,13 @@ export const GameHud: React.FC<GameHudProps> = ({
               const holdsBall = passMode && hud.ballHolderId === p.id;
               const isBounty = hasBountyForViewer(p, local ?? null, hud.players, underdogActive);
               const hasAnyUpgrade =
-                !isFelhound && Object.values(p.upgrades).some((lvl) => lvl > 0);
+                !isFelhound && !isEscalation && Object.values(p.upgrades).some((lvl) => lvl > 0);
+              const escCards = isEscalation
+                ? (Object.entries(p.escalationCards ?? {}).filter(
+                    ([, count]) => (count ?? 0) > 0
+                  ) as Array<[EscalationCardId, number]>)
+                : [];
+              const escSkillDef = isEscalation && p.skill ? getSkillDef(p.skill) : null;
               return (
                 <div
                   key={p.id}
@@ -182,6 +204,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                             <span className="font-bold text-[#f5efe6] w-5 text-right">{p.kills}</span>
                           )}
                         </>
+                      ) : isEscalation ? (
+                        <>
+                          {holdsBall && p.alive && (
+                            <span className="text-amber-300 font-bold text-[10px]">BALL</span>
+                          )}
+                          <span className="font-bold text-[#f5efe6] w-7 text-right">
+                            {p.wins}W
+                          </span>
+                        </>
                       ) : isLms ? (
                         <>
                           {holdsBall && p.alive && (
@@ -207,6 +238,34 @@ export const GameHud: React.FC<GameHudProps> = ({
                   {hasAnyUpgrade && (
                     <div className="pl-4">
                       <PlayerUpgradesStrip upgrades={p.upgrades} compact />
+                    </div>
+                  )}
+                  {isEscalation && (escCards.length > 0 || escSkillDef) && (
+                    <div className="pl-4 flex flex-wrap items-center gap-1">
+                      {escSkillDef && (
+                        <span
+                          className="text-[9px] font-bold px-1 py-0.5 rounded border"
+                          style={{
+                            borderColor: `${escSkillDef.accent}66`,
+                            color: escSkillDef.accent,
+                            backgroundColor: `${escSkillDef.accent}18`,
+                          }}
+                        >
+                          Q:{escSkillDef.shortLabel}
+                        </span>
+                      )}
+                      {escCards.map(([cid, cnt]) => {
+                        const def = getEscalationCardDef(cid);
+                        return (
+                          <span
+                            key={cid}
+                            className="text-[9px] font-semibold px-1 py-0.5 rounded bg-white/5 border border-white/10 text-[#dfd4c8]"
+                          >
+                            {def.shortLabel}
+                            {cnt > 1 ? `×${cnt}` : ''}
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -266,7 +325,19 @@ export const GameHud: React.FC<GameHudProps> = ({
                   ))}
                 </>
               )}
-              {hud.powerupsEnabled && (
+              {chaosDef && (
+                <>
+                  <span className="text-[#786b63]">·</span>
+                  <span
+                    title={chaosDef.description}
+                    className="font-mono-num font-bold tracking-wide"
+                    style={{ color: chaosDef.color }}
+                  >
+                    CHAOS: {chaosDef.shortLabel}
+                  </span>
+                </>
+              )}
+              {hud.powerupsEnabled && !isEscalation && (
                 <>
                   <span className="text-[#786b63]">·</span>
                   <span className="font-mono-num font-bold text-teal-300 tracking-wide">
@@ -419,6 +490,12 @@ export const GameHud: React.FC<GameHudProps> = ({
               {local.stealthTimer > 0 && local.alive && (
                 <span className="text-xs font-bold text-purple-300">STEALTH</span>
               )}
+              {local.chillTimer > 0 && local.alive && (
+                <span className="text-xs font-bold text-cyan-300">CHILLED</span>
+              )}
+              {(local.escalationCards?.second_wind ?? 0) > 0 && !local.secondWindUsed && local.alive && (
+                <span className="text-xs font-bold text-emerald-300">2ND WIND</span>
+              )}
               {local.iceBlockTimer > 0 && local.alive && (
                 <span className="text-xs font-bold text-cyan-300">ICE BLOCK</span>
               )}
@@ -469,7 +546,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 icon={<Shield className="w-4 h-4" />}
               />
             )}
-            {!isFelhound && hud.skillsEnabled && local.skill && (() => {
+            {!isFelhound && (hud.skillsEnabled || isEscalation) && local.skill && (() => {
               const sDef = getSkillDef(local.skill);
               if (!sDef) return null;
               const isSkillActive = local.stealthTimer > 0 || local.iceBlockTimer > 0;

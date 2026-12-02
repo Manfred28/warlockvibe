@@ -1,5 +1,13 @@
 import {
+  ALL_CHAOS_MUTATOR_IDS,
+  ALL_ESCALATION_CARD_IDS,
+  createDefaultEnabledChaosMutators,
+  createDefaultEnabledEscalationCards,
+  DEFAULT_CHAOS_MUTATOR_CHANCE,
+} from './escalation';
+import {
   BaseRoundModifier,
+  BotDifficulty,
   GameMode,
   MatchOptions,
   PlayerCountOption,
@@ -23,13 +31,23 @@ export function isWarlockCombatMode(mode: GameMode): boolean {
   return mode === 'warlock' || mode === 'lms';
 }
 
+export function isEscalationMode(mode: GameMode): boolean {
+  return mode === 'escalation';
+}
+
+export function supportsChaosMutators(mode: GameMode): boolean {
+  return mode === 'warlock' || mode === 'lms';
+}
+
 export function getScorePresetsForMode(mode: GameMode): number[] {
+  if (mode === 'escalation') return [3, 5, 7];
   if (mode === 'lms') return [3, 5, 8];
   if (mode === 'felhound') return [2, 3, 5, 7];
   return [5, 10, 15, 20];
 }
 
 export function getDefaultScoreGoalForMode(mode: GameMode): number {
+  if (mode === 'escalation') return 5;
   if (mode === 'lms') return 5;
   if (mode === 'felhound') return 3;
   return 10;
@@ -214,7 +232,16 @@ export const ALL_TOGGLEABLE_MODIFIERS: ToggleableModifier[] = [
 ];
 
 export const ALL_POWERUP_KINDS: PowerupKind[] = ['heal', 'gigantism', 'dwarfism'];
-export const ALL_SKILL_KEYS: SkillKey[] = ['stealth', 'ice_block', 'root_orb', 'blink'];
+export const ALL_SKILL_KEYS: SkillKey[] = [
+  'stealth',
+  'ice_block',
+  'root_orb',
+  'blink',
+  'detonate',
+  'swap',
+  'meteor',
+];
+export const DEFAULT_BOT_DIFFICULTY: BotDifficulty = 'high';
 
 export const POWERUP_META: Record<
   PowerupKind,
@@ -265,6 +292,9 @@ export function createDefaultEnabledSkills(): Record<SkillKey, boolean> {
     ice_block: true,
     root_orb: true,
     blink: true,
+    detonate: true,
+    swap: true,
+    meteor: true,
   };
 }
 
@@ -273,12 +303,17 @@ export function createDefaultMatchOptions(): MatchOptions {
     modifiersEnabled: false,
     modifierChance: DEFAULT_MODIFIER_CHANCE,
     enabledModifiers: createDefaultEnabledModifiers(),
+    chaosMutatorsEnabled: false,
+    chaosMutatorChance: DEFAULT_CHAOS_MUTATOR_CHANCE,
+    enabledChaosMutators: createDefaultEnabledChaosMutators(),
     powerupsEnabled: false,
     enabledPowerups: createDefaultEnabledPowerups(),
     skillsEnabled: false,
     enabledSkills: createDefaultEnabledSkills(),
     underdogMode: false,
     rebalance1v1: false,
+    botDifficulty: DEFAULT_BOT_DIFFICULTY,
+    enabledEscalationCards: createDefaultEnabledEscalationCards(),
   };
 }
 
@@ -288,11 +323,23 @@ export function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions
     typeof raw?.modifierChance === 'number' && Number.isFinite(raw.modifierChance)
       ? Math.max(0, Math.min(100, Math.round(raw.modifierChance)))
       : DEFAULT_MODIFIER_CHANCE;
+  const chaosChance =
+    typeof raw?.chaosMutatorChance === 'number' && Number.isFinite(raw.chaosMutatorChance)
+      ? Math.max(0, Math.min(100, Math.round(raw.chaosMutatorChance)))
+      : DEFAULT_CHAOS_MUTATOR_CHANCE;
   const enabledModifiers = createDefaultEnabledModifiers();
   if (raw?.enabledModifiers) {
     for (const mod of ALL_TOGGLEABLE_MODIFIERS) {
       if (typeof raw.enabledModifiers[mod] === 'boolean') {
         enabledModifiers[mod] = raw.enabledModifiers[mod];
+      }
+    }
+  }
+  const enabledChaosMutators = createDefaultEnabledChaosMutators();
+  if (raw?.enabledChaosMutators) {
+    for (const cm of ALL_CHAOS_MUTATOR_IDS) {
+      if (typeof raw.enabledChaosMutators[cm] === 'boolean') {
+        enabledChaosMutators[cm] = raw.enabledChaosMutators[cm];
       }
     }
   }
@@ -304,10 +351,25 @@ export function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions
       }
     }
   }
+  const enabledEscalationCards = createDefaultEnabledEscalationCards();
+  if (raw?.enabledEscalationCards) {
+    for (const cid of ALL_ESCALATION_CARD_IDS) {
+      if (typeof raw.enabledEscalationCards[cid] === 'boolean') {
+        enabledEscalationCards[cid] = raw.enabledEscalationCards[cid];
+      }
+    }
+  }
+  const botDifficulty: BotDifficulty =
+    raw?.botDifficulty === 'easy' || raw?.botDifficulty === 'medium' || raw?.botDifficulty === 'high'
+      ? raw.botDifficulty
+      : DEFAULT_BOT_DIFFICULTY;
   return {
     modifiersEnabled: raw?.modifiersEnabled ?? defaults.modifiersEnabled,
     modifierChance: chance,
     enabledModifiers,
+    chaosMutatorsEnabled: raw?.chaosMutatorsEnabled ?? defaults.chaosMutatorsEnabled,
+    chaosMutatorChance: chaosChance,
+    enabledChaosMutators,
     powerupsEnabled: raw?.powerupsEnabled ?? defaults.powerupsEnabled,
     enabledPowerups: {
       ...createDefaultEnabledPowerups(),
@@ -317,6 +379,8 @@ export function normalizeMatchOptions(raw?: Partial<MatchOptions>): MatchOptions
     enabledSkills,
     underdogMode: raw?.underdogMode ?? defaults.underdogMode,
     rebalance1v1: raw?.rebalance1v1 ?? defaults.rebalance1v1,
+    botDifficulty,
+    enabledEscalationCards,
   };
 }
 
@@ -368,8 +432,10 @@ export const MODIFIER_META: Record<
   },
 };
 
-// Warlock Skills (Picked at match start, locked for the match, >=10s cooldowns)
+// Warlock Skills (Picked at match start or drafted in Escalation)
 export const SKILL_SELECT_DURATION = 20;
+export const ESCALATION_DRAFT_DURATION = 20;
+export const ESCALATION_REVEAL_DURATION = 0.9;
 export const STEALTH_DURATION = 3.2;
 export const ICE_BLOCK_DURATION = 1.75; // Longer than Reflect Shield; reflects while frozen in place
 export const ROOT_ORB_SPEED = 470;
@@ -378,6 +444,15 @@ export const ROOT_ORB_RADIUS = 10;
 export const ROOT_ZONE_RADIUS = 56;
 export const ROOT_ZONE_DURATION = 3.0;
 export const BLINK_MAX_RANGE = 245;
+export const DETONATE_RADIUS = 108;
+export const DETONATE_DMG_RATIO = 0.78;
+export const DETONATE_KB_RATIO = 0.85;
+export const SWAP_BOLT_SPEED = 660;
+export const SWAP_BOLT_MAX_AGE = 0.72;
+export const SWAP_BOLT_RADIUS = 10;
+export const SKILL_METEOR_TELEGRAPH = 0.85;
+export const SKILL_METEOR_RADIUS = 58;
+export const SKILL_METEOR_MAX_RANGE = 350;
 
 export const SKILL_DEFS: SkillDefinition[] = [
   {
@@ -411,6 +486,30 @@ export const SKILL_DEFS: SkillDefinition[] = [
     cooldown: 11.0,
     summary: 'Instantly teleport up to 245px toward your cursor, clearing knockback momentum and breaking roots.',
     accent: '#a78bfa',
+  },
+  {
+    key: 'detonate',
+    name: 'Blast Detonate',
+    shortLabel: 'Detonate',
+    cooldown: 2.4,
+    summary: 'Detonate all of your airborne fireballs on command in fiery AoE knockback shockwaves.',
+    accent: '#fb923c',
+  },
+  {
+    key: 'swap',
+    name: 'Swap Warp',
+    shortLabel: 'Swap Warp',
+    cooldown: 12.5,
+    summary: 'Fire a fast violet bolt; hitting an enemy instantly swaps both warlocks’ positions.',
+    accent: '#d946ef',
+  },
+  {
+    key: 'meteor',
+    name: 'Meteor Call',
+    shortLabel: 'Meteor Call',
+    cooldown: 13.5,
+    summary: 'Call a delayed 0.85s telegraphed meteor strike at your cursor for heavy AoE damage and knockback.',
+    accent: '#f97316',
   },
 ];
 

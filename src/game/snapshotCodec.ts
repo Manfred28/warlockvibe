@@ -1,5 +1,8 @@
 import type {
   BushSegment,
+  ChaosMutatorId,
+  EscalationCardId,
+  EscalationDraftState,
   FelhoundEntity,
   GameMode,
   GamePhase,
@@ -26,6 +29,7 @@ const PHASES: readonly GamePhase[] = [
   'TITLE',
   'LOBBY',
   'SKILL_SELECT',
+  'ESCALATION_DRAFT',
   'PLAYING',
   'FELHOUND',
   'SHOP',
@@ -41,7 +45,15 @@ const BUSH_STATES: readonly BushSegment['state'][] = [
 
 const POWERUP_KINDS: readonly PowerupKind[] = ['heal', 'gigantism', 'dwarfism'];
 const SIZE_BUFFS: readonly SizeBuffKind[] = ['none', 'gigantism', 'dwarfism'];
-const SKILL_KEYS: readonly SkillKey[] = ['stealth', 'ice_block', 'root_orb', 'blink'];
+const SKILL_KEYS: readonly SkillKey[] = [
+  'stealth',
+  'ice_block',
+  'root_orb',
+  'blink',
+  'detonate',
+  'swap',
+  'meteor',
+];
 
 type UpgradeTuple = [number, number, number, number, number, number];
 type SacrificeTuple = [number, number, number];
@@ -64,6 +76,7 @@ type PlayerMetaTuple = [
   number, // 14: skillMaxCd
   UpgradeTuple, // 15: upgrades
   SacrificeTuple?, // 16: sacrifices [wealth, strength, health]
+  Partial<Record<EscalationCardId, number>>?, // 17: escalationCards
 ];
 
 interface PackedMeta {
@@ -77,6 +90,7 @@ interface PackedMeta {
   ud: number;
   r1v1?: number;
   am: RoundModifier[];
+  cm?: ChaosMutatorId | null;
   amr: number;
   bt: string;
   bs: string;
@@ -98,11 +112,12 @@ export interface PackedSnapshot {
   fl?: number; // flags: mayhem(1), tiebreaker(2)
   w?: string; // matchWinnerId
   rs?: RoundSummary; // roundSummary
+  ed?: EscalationDraftState; // escalationDraft
   sc?: SoundCue[]; // soundCues
   m?: PackedMeta; // keyframe/changed metadata
   p: number[][]; // compact player tuples
   pr?: Array<Array<number | string>>; // projectiles
-  mt?: number[][]; // meteors
+  mt?: Array<Array<number | string | null>>; // meteors
   lp?: number[][]; // lavaPatches
   lb?: number[][]; // lavaBalls
   rz?: Array<Array<number | string>>; // rootZones
@@ -205,6 +220,7 @@ export class SnapshotPacker {
         r2(pl.skillMaxCd),
         encodeUpgrades(pl.upgrades),
         encodeSacrifices(pl.sacrifices),
+        pl.escalationCards && Object.keys(pl.escalationCards).length > 0 ? pl.escalationCards : undefined,
       ];
     });
 
@@ -227,6 +243,7 @@ export class SnapshotPacker {
       ud: snap.underdogMode ? 1 : 0,
       r1v1: snap.rebalance1v1 ? 1 : 0,
       am: snap.activeModifiers,
+      cm: snap.activeChaosMutator ?? null,
       amr: snap.arenaMaxRadius,
       bt: snap.bannerText,
       bs: snap.bannerSubtext,
@@ -241,6 +258,7 @@ export class SnapshotPacker {
       this.snapsSinceMeta >= 45 ||
       snap.phase === 'SHOP' ||
       snap.phase === 'SKILL_SELECT' ||
+      snap.phase === 'ESCALATION_DRAFT' ||
       snap.phase === 'MATCH_OVER';
 
     if (shouldIncludeMeta) {
@@ -258,7 +276,8 @@ export class SnapshotPacker {
         (pl.inBush ? 2 : 0) |
         (pl.inLava ? 4 : 0) |
         (pl.shopReady ? 8 : 0) |
-        ((sizeBuffIdx & 3) << 4);
+        ((sizeBuffIdx & 3) << 4) |
+        (pl.secondWindUsed ? 64 : 0);
 
       const row: number[] = [
         idx,
@@ -289,6 +308,7 @@ export class SnapshotPacker {
         r2(pl.hitFlashTimer),
         r2(pl.castRecoilTimer),
         r1(pl.sizeBuffTimer ?? 0),
+        r2(pl.chillTimer ?? 0),
       ];
       // Trim trailing zeros past gold (index 12) for huge savings during normal movement
       while (row.length > 13 && row[row.length - 1] === 0) {
@@ -318,6 +338,7 @@ export class SnapshotPacker {
     if (fl !== 0) out.fl = fl;
     if (snap.matchWinnerId) out.w = snap.matchWinnerId;
     if (snap.roundSummary) out.rs = snap.roundSummary;
+    if (snap.escalationDraft) out.ed = snap.escalationDraft;
     if (snap.soundCues.length > 0) out.sc = snap.soundCues;
 
     if (snap.projectiles.length > 0) {
@@ -331,11 +352,16 @@ export class SnapshotPacker {
           (pr.hasSplash ? 2 : 0) |
           (pr.hasHoming ? 4 : 0) |
           (pr.lavaBoosted ? 8 : 0) |
-          ((pr.reflectedCount & 0xff) << 4);
+          ((pr.reflectedCount & 0xff) << 4) |
+          (pr.isBoomerang ? 1 << 12 : 0) |
+          (pr.hasGravity ? 1 << 13 : 0) |
+          (pr.hasFrost ? 1 << 14 : 0) |
+          (pr.hasRicochet ? 1 << 15 : 0);
+        const kindCode = pr.kind === 'swap_bolt' ? 2 : pr.kind === 'root_orb' ? 1 : 0;
         return [
           pr.id,
           ownerRef,
-          pr.kind === 'root_orb' ? 1 : 0,
+          kindCode,
           colorRef,
           r1(pr.x),
           r1(pr.y),
@@ -359,6 +385,8 @@ export class SnapshotPacker {
         r1(m.radius),
         r2(m.timer),
         r2(m.maxTimer),
+        encodePlayerRef(m.ownerId ?? null, idToIdx),
+        m.isSkillMeteor ? 1 : 0,
       ]);
     }
 
@@ -524,6 +552,7 @@ export class SnapshotUnpacker {
         gold: row[12],
         upgrades: decodeUpgrades(m[15]),
         sacrifices: decodeSacrifices(m[16]),
+        escalationCards: m[17] ? { ...m[17] } : {},
         fireballCd: row[13] ?? 0,
         fireballMaxCd: m[8],
         dashCd: row[14] ?? 0,
@@ -541,6 +570,8 @@ export class SnapshotUnpacker {
         stealthTimer: row[20] ?? 0,
         iceBlockTimer: row[21] ?? 0,
         rootedTimer: row[22] ?? 0,
+        chillTimer: row[28] ?? 0,
+        secondWindUsed: (flags & 64) !== 0,
         inBush: (flags & 2) !== 0,
         bushRevealTimer: row[23] ?? 0,
         invulnTimer: row[24] ?? 0,
@@ -563,7 +594,7 @@ export class SnapshotUnpacker {
           return {
             id: Number(row[0]),
             ownerId,
-            kind: row[2] === 1 ? 'root_orb' : 'fireball',
+            kind: row[2] === 2 ? 'swap_bolt' : row[2] === 1 ? 'root_orb' : 'fireball',
             color,
             x: Number(row[4]),
             y: Number(row[5]),
@@ -574,23 +605,29 @@ export class SnapshotUnpacker {
             speed: Number(row[10]),
             age: Number(row[11]),
             maxAge: Number(row[12]),
-            reflectedCount: pFlags >> 4,
+            reflectedCount: (pFlags >> 4) & 0xff,
             supercharged: (pFlags & 1) !== 0,
             hasSplash: (pFlags & 2) !== 0,
             hasHoming: (pFlags & 4) !== 0,
             lavaBoosted: (pFlags & 8) !== 0,
+            isBoomerang: (pFlags & (1 << 12)) !== 0,
+            hasGravity: (pFlags & (1 << 13)) !== 0,
+            hasFrost: (pFlags & (1 << 14)) !== 0,
+            hasRicochet: (pFlags & (1 << 15)) !== 0,
           };
         })
       : [];
 
     const meteors: MeteorStrike[] = pk.mt
       ? pk.mt.map((row) => ({
-          id: row[0],
-          x: row[1],
-          y: row[2],
-          radius: row[3],
-          timer: row[4],
-          maxTimer: row[5],
+          id: Number(row[0]),
+          x: Number(row[1]),
+          y: Number(row[2]),
+          radius: Number(row[3]),
+          timer: Number(row[4]),
+          maxTimer: Number(row[5]),
+          ownerId: decodePlayerRef(row[6] ?? null, pm),
+          isSkillMeteor: row[7] === 1,
         }))
       : [];
 
@@ -704,12 +741,15 @@ export class SnapshotUnpacker {
       };
     }
 
-    const esMask = typeof meta.es === 'number' ? meta.es : 0b1111;
+    const esMask = typeof meta.es === 'number' ? meta.es : 0x7f;
     const enabledSkills: Record<SkillKey, boolean> = {
       stealth: (esMask & 1) !== 0,
       ice_block: (esMask & 2) !== 0,
       root_orb: (esMask & 4) !== 0,
       blink: (esMask & 8) !== 0,
+      detonate: (esMask & 16) !== 0,
+      swap: (esMask & 32) !== 0,
+      meteor: (esMask & 64) !== 0,
     };
 
     const fl = pk.fl ?? 0;
@@ -727,6 +767,8 @@ export class SnapshotUnpacker {
       underdogMode: meta.ud === 1,
       rebalance1v1: meta.r1v1 === 1,
       activeModifiers: meta.am,
+      activeChaosMutator: meta.cm ?? null,
+      escalationDraft: pk.ed ?? null,
       mayhemTriggered: (fl & 1) !== 0,
       isTiebreakerRound: (fl & 2) !== 0,
       skillSelectTimer: pk.sk ?? 0,

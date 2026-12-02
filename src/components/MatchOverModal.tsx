@@ -1,7 +1,8 @@
 import React from 'react';
 import { ArrowLeft, Crown, Home, Play, RotateCcw, Sparkles } from 'lucide-react';
-import { isWarlockCombatMode } from '../game/constants';
-import { GameMode, PlayerState, RoundSummary } from '../game/types';
+import { getSkillDef, isEscalationMode, isWarlockCombatMode } from '../game/constants';
+import { getEscalationCardDef } from '../game/escalation';
+import { EscalationCardId, GameMode, PlayerState, RoundSummary } from '../game/types';
 import { SacrificeBadges } from './SacrificeControls';
 import { PlayerUpgradesStrip } from './UpgradeIcons';
 
@@ -32,10 +33,11 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
 }) => {
   const isFelhoundMode = gameMode === 'felhound';
   const isLmsMode = gameMode === 'lms';
+  const isEscMode = isEscalationMode(gameMode);
   const sorted = [...players].sort((a, b) => {
     if (a.id === winnerId) return -1;
     if (b.id === winnerId) return 1;
-    if (isLmsMode && b.wins !== a.wins) return b.wins - a.wins;
+    if ((isLmsMode || isEscMode) && b.wins !== a.wins) return b.wins - a.wins;
     return b.kills - a.kills;
   });
   const winner = players.find((p) => p.id === winnerId) ?? sorted[0];
@@ -52,18 +54,26 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
         </h2>
         <p className="mt-1.5 text-sm text-[#b8aca0]">
           {summary?.reason ??
-            (isFelhoundMode
-              ? `First to ${targetKills} rounds in Hungry Hungry Felhound`
-              : isLmsMode
-                ? `First to ${targetKills} round wins in Last Man Standing`
-                : `First to ${targetKills} kills in the Caldera`)}
+            (isEscMode
+              ? `First to ${targetKills} rounds in 1v1 Escalation`
+              : isFelhoundMode
+                ? `First to ${targetKills} rounds in Hungry Hungry Felhound`
+                : isLmsMode
+                  ? `First to ${targetKills} round wins in Last Man Standing`
+                  : `First to ${targetKills} kills in the Caldera`)}
         </p>
 
         {/* Final Leaderboard */}
         <div className="mt-6 space-y-2 text-left max-h-[52vh] overflow-y-auto pr-1">
           {sorted.map((p, idx) => {
             const hasUpgrades =
-              !isFelhoundMode && Object.values(p.upgrades).some((lvl) => lvl > 0);
+              !isFelhoundMode && !isEscMode && Object.values(p.upgrades).some((lvl) => lvl > 0);
+            const escCards = isEscMode
+              ? (Object.entries(p.escalationCards ?? {}).filter(
+                  ([, count]) => (count ?? 0) > 0
+                ) as Array<[EscalationCardId, number]>)
+              : [];
+            const escSkill = isEscMode && p.skill ? getSkillDef(p.skill) : null;
             return (
               <div
                 key={p.id}
@@ -88,10 +98,12 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
                     <SacrificeBadges sacrifices={p.sacrifices} compact />
                   </div>
                   <div className="font-mono-num text-xs flex items-center gap-3.5 shrink-0">
-                    {!isFelhoundMode && <span className="text-amber-300">{p.gold}g left</span>}
+                    {!isFelhoundMode && !isEscMode && (
+                      <span className="text-amber-300">{p.gold}g left</span>
+                    )}
                     {isLmsMode && <span className="text-[#9e9186]">{p.kills}k</span>}
                     <span className="font-bold text-[#f5efe6] text-sm">
-                      {isLmsMode
+                      {isLmsMode || isEscMode
                         ? `${p.wins} ${p.wins === 1 ? 'Win' : 'Wins'}`
                         : isFelhoundMode
                           ? `${p.kills} ${p.kills === 1 ? 'Win' : 'Wins'}`
@@ -102,6 +114,34 @@ export const MatchOverModal: React.FC<MatchOverModalProps> = ({
                 {hasUpgrades && (
                   <div className="pl-7">
                     <PlayerUpgradesStrip upgrades={p.upgrades} compact />
+                  </div>
+                )}
+                {isEscMode && (escCards.length > 0 || escSkill) && (
+                  <div className="pl-7 flex flex-wrap items-center gap-1.5">
+                    {escSkill && (
+                      <span
+                        className="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                        style={{
+                          borderColor: `${escSkill.accent}66`,
+                          color: escSkill.accent,
+                          backgroundColor: `${escSkill.accent}1a`,
+                        }}
+                      >
+                        Q: {escSkill.shortLabel}
+                      </span>
+                    )}
+                    {escCards.map(([cid, count]) => {
+                      const def = getEscalationCardDef(cid);
+                      return (
+                        <span
+                          key={cid}
+                          className="rounded border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-semibold text-slate-200"
+                        >
+                          {def.shortLabel}
+                          {count > 1 ? ` ×${count}` : ''}
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -181,7 +221,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <span>Resume Match</span>
           </button>
 
-          {isSoloMode && isWarlockCombatMode(gameMode) && (
+          {isSoloMode && isWarlockCombatMode(gameMode) && !isEscalationMode(gameMode) && (
             <button
               type="button"
               onClick={onTriggerFelhoundTest}

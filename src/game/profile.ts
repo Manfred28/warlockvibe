@@ -24,8 +24,10 @@ export function cloneMatchOptions(options: MatchOptions): MatchOptions {
   return normalizeMatchOptions({
     ...options,
     enabledModifiers: { ...options.enabledModifiers },
+    enabledChaosMutators: { ...options.enabledChaosMutators },
     enabledPowerups: { ...options.enabledPowerups },
     enabledSkills: { ...options.enabledSkills },
+    enabledEscalationCards: { ...options.enabledEscalationCards },
   });
 }
 
@@ -35,21 +37,30 @@ export function matchOptionsEqual(a: MatchOptions, b: MatchOptions): boolean {
   if (
     na.modifiersEnabled !== nb.modifiersEnabled ||
     na.modifierChance !== nb.modifierChance ||
+    na.chaosMutatorsEnabled !== nb.chaosMutatorsEnabled ||
+    na.chaosMutatorChance !== nb.chaosMutatorChance ||
     na.powerupsEnabled !== nb.powerupsEnabled ||
     na.skillsEnabled !== nb.skillsEnabled ||
     na.underdogMode !== nb.underdogMode ||
-    na.rebalance1v1 !== nb.rebalance1v1
+    na.rebalance1v1 !== nb.rebalance1v1 ||
+    na.botDifficulty !== nb.botDifficulty
   ) {
     return false;
   }
   for (const k of Object.keys(na.enabledModifiers) as Array<keyof typeof na.enabledModifiers>) {
     if (na.enabledModifiers[k] !== nb.enabledModifiers[k]) return false;
   }
+  for (const k of Object.keys(na.enabledChaosMutators) as Array<keyof typeof na.enabledChaosMutators>) {
+    if (na.enabledChaosMutators[k] !== nb.enabledChaosMutators[k]) return false;
+  }
   for (const k of Object.keys(na.enabledPowerups) as Array<keyof typeof na.enabledPowerups>) {
     if (na.enabledPowerups[k] !== nb.enabledPowerups[k]) return false;
   }
   for (const k of Object.keys(na.enabledSkills) as Array<keyof typeof na.enabledSkills>) {
     if (na.enabledSkills[k] !== nb.enabledSkills[k]) return false;
+  }
+  for (const k of Object.keys(na.enabledEscalationCards) as Array<keyof typeof na.enabledEscalationCards>) {
+    if (na.enabledEscalationCards[k] !== nb.enabledEscalationCards[k]) return false;
   }
   return true;
 }

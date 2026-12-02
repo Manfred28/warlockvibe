@@ -1197,6 +1197,24 @@ export class WarlockRenderer {
       ctx.restore();
     }
 
+    // Frostbite Chill Aura
+    if (p.chillTimer > 0) {
+      ctx.save();
+      ctx.globalAlpha = 0.82;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 6.5, -t * 2, -t * 2 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // Overhead HUD: Ball indicator in Felhound (or Felhound Hunt), HP bar + lives in Combat
     if (isFelhound) {
       if (holdsBall) {
@@ -1553,25 +1571,30 @@ export class WarlockRenderer {
     ctx.translate(m.x, m.y);
 
     // Outer danger zone fill
+    const isSkill = Boolean(m.isSkillMeteor);
     ctx.beginPath();
     ctx.arc(0, 0, m.radius, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(239, 68, 68, ${0.14 + progress * 0.24})`;
+    ctx.fillStyle = isSkill
+      ? `rgba(217, 70, 239, ${0.14 + progress * 0.22})`
+      : `rgba(239, 68, 68, ${0.14 + progress * 0.24})`;
     ctx.fill();
-    ctx.strokeStyle = `rgba(251, 146, 60, ${0.6 + pulse * 0.35})`;
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = isSkill
+      ? `rgba(249, 115, 22, ${0.72 + pulse * 0.25})`
+      : `rgba(251, 146, 60, ${0.6 + pulse * 0.35})`;
+    ctx.lineWidth = isSkill ? 3 : 2.5;
     ctx.stroke();
 
     // Expanding inner fill showing exact impact timing
     ctx.beginPath();
     ctx.arc(0, 0, m.radius * progress, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(249, 115, 22, ${0.22 + progress * 0.35})`;
+    ctx.fillStyle = `rgba(249, 115, 22, ${0.24 + progress * 0.36})`;
     ctx.fill();
     ctx.strokeStyle = '#fde047';
     ctx.lineWidth = 1.8;
     ctx.stroke();
 
     // Crosshair lines
-    ctx.strokeStyle = 'rgba(254, 240, 138, 0.45)';
+    ctx.strokeStyle = isSkill ? 'rgba(240, 171, 252, 0.65)' : 'rgba(254, 240, 138, 0.45)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(-m.radius * 0.45, 0);
@@ -1666,16 +1689,24 @@ export class WarlockRenderer {
 
   private drawProjectile(ctx: CanvasRenderingContext2D, proj: Projectile, t: number): void {
     const isRootOrb = proj.kind === 'root_orb';
+    const isSwapBolt = proj.kind === 'swap_bolt';
+    const hasFrost = (proj.frostSlow ?? 0) > 0;
+    const hasGravity = (proj.gravityRadius ?? 0) > 0;
+    const hasRicochet = (proj.ricochetsLeft ?? 0) > 0;
 
     if (!this.lowFxMode && proj.trail.length > 0) {
-      ctx.fillStyle = isRootOrb
-        ? '#34d399'
-        : proj.lavaBoosted
-          ? '#facc15'
-          : proj.supercharged
-            ? '#fef08a'
-            : '#f97316';
-      const maxAlpha = proj.supercharged ? 0.68 : 0.46;
+      ctx.fillStyle = isSwapBolt
+        ? '#e879f9'
+        : isRootOrb
+          ? '#34d399'
+          : hasFrost
+            ? '#38bdf8'
+            : proj.lavaBoosted
+              ? '#facc15'
+              : proj.supercharged
+                ? '#fef08a'
+                : '#f97316';
+      const maxAlpha = proj.supercharged || isSwapBolt ? 0.68 : 0.46;
       for (let i = 0; i < proj.trail.length; i++) {
         const tr = proj.trail[i];
         const frac = (i + 1) / proj.trail.length;
@@ -1692,6 +1723,39 @@ export class WarlockRenderer {
 
     ctx.save();
     ctx.translate(proj.x, proj.y);
+
+    if (isSwapBolt) {
+      if (this.felAuraSprite) {
+        const gr = r * 2.5;
+        ctx.drawImage(this.felAuraSprite, -gr, -gr, gr * 2, gr * 2);
+      }
+      ctx.save();
+      ctx.rotate(t * 11);
+      ctx.strokeStyle = '#f0abfc';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 5, 0, Math.PI * 1.1);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 5, Math.PI, Math.PI * 2.1);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#d946ef';
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = '#fdf4ff';
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
 
     if (isRootOrb) {
       if (this.rootGlowSprite) {
@@ -1724,6 +1788,21 @@ export class WarlockRenderer {
       return;
     }
 
+    // Gravity Well subtle swirling vortex ring
+    if (hasGravity) {
+      const vr = Math.max(r + 20, (proj.gravityRadius ?? 96) * 0.62);
+      ctx.save();
+      ctx.rotate(-t * 3.8);
+      ctx.strokeStyle = 'rgba(192, 132, 252, 0.45)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.arc(0, 0, vr, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     const glowSprite = proj.lavaBoosted
       ? this.lavaBoostGlowSprite
       : proj.supercharged
@@ -1732,6 +1811,30 @@ export class WarlockRenderer {
     if (glowSprite) {
       const gr = r * (proj.lavaBoosted ? 3.0 : proj.supercharged ? 2.6 : 2.0);
       ctx.drawImage(glowSprite, -gr, -gr, gr * 2, gr * 2);
+    }
+
+    // Boomerang spinning crescent blades
+    if (proj.isBoomerang) {
+      ctx.save();
+      ctx.rotate(t * 14);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 5, 0, Math.PI * 0.72);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 5, Math.PI, Math.PI * 1.72);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Ricochet golden rim indicator
+    if (hasRicochet) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
     }
 
     if (proj.hasSplash || proj.lavaBoosted) {
@@ -1763,15 +1866,27 @@ export class WarlockRenderer {
 
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fillStyle = proj.lavaBoosted ? '#fef08a' : proj.supercharged ? '#fde047' : '#f97316';
+    ctx.fillStyle = proj.lavaBoosted
+      ? '#fef08a'
+      : hasFrost
+        ? '#38bdf8'
+        : proj.supercharged
+          ? '#fde047'
+          : '#f97316';
     ctx.fill();
     ctx.lineWidth = proj.supercharged ? 2.8 : 2;
-    ctx.strokeStyle = proj.supercharged ? '#ffffff' : proj.hasHoming ? '#fef08a' : proj.color;
+    ctx.strokeStyle = proj.supercharged
+      ? '#ffffff'
+      : hasFrost
+        ? '#e0f2fe'
+        : proj.hasHoming
+          ? '#fef08a'
+          : proj.color;
     ctx.stroke();
 
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.52, 0, Math.PI * 2);
-    ctx.fillStyle = '#fffbeb';
+    ctx.fillStyle = hasFrost ? '#f0f9ff' : '#fffbeb';
     ctx.fill();
 
     ctx.restore();

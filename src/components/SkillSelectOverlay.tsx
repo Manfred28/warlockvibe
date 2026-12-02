@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { Check, CircleDot, EyeOff, Lock, Snowflake, Zap } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  Check,
+  CircleDot,
+  EyeOff,
+  Flame,
+  Lock,
+  Orbit,
+  Snowflake,
+  Zap,
+} from 'lucide-react';
 import { SKILL_DEFS } from '../game/constants';
 import { PlayerState, SkillKey } from '../game/types';
 
@@ -16,6 +26,9 @@ const SKILL_ICON: Record<SkillKey, React.ReactNode> = {
   ice_block: <Snowflake className="w-5 h-5" />,
   root_orb: <CircleDot className="w-5 h-5" />,
   blink: <Zap className="w-5 h-5" />,
+  detonate: <Flame className="w-5 h-5" />,
+  swap: <ArrowLeftRight className="w-5 h-5" />,
+  meteor: <Orbit className="w-5 h-5" />,
 };
 
 export const SkillSelectOverlay: React.FC<SkillSelectOverlayProps> = ({
@@ -49,8 +62,8 @@ export const SkillSelectOverlay: React.FC<SkillSelectOverlayProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 bg-[#0c0910]/86 flex items-center justify-center p-5 select-none">
-      <div className="w-full max-w-[820px] bg-[#141018] border border-[#3a2a25] rounded-lg p-6 sm:p-7">
+    <div className="fixed inset-0 z-30 bg-[#0c0910]/86 overflow-y-auto flex items-center justify-center p-5 select-none">
+      <div className="w-full max-w-[940px] bg-[#141018] border border-[#3a2a25] rounded-lg p-6 sm:p-7 my-auto">
         {/* Header */}
         <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#2c2120]">
           <div>
@@ -72,7 +85,11 @@ export const SkillSelectOverlay: React.FC<SkillSelectOverlayProps> = ({
         </div>
 
         {/* Enabled Skill Cards */}
-        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div
+          className={`mt-5 grid grid-cols-1 gap-3 ${
+            displayDefs.length > 4 ? 'sm:grid-cols-2 lg:grid-cols-3' : 'sm:grid-cols-2'
+          }`}
+        >
           {displayDefs.map((def) => {
             const isSelected = activeKey === def.key;
             const lockedThis = isLocked && local?.skill === def.key;
