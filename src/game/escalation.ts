@@ -30,7 +30,8 @@ export interface ChaosMutatorDef {
 
 export interface ComputedEscalationStats {
   boomerangLevel: number;
-  boomerangRangeMult: number;
+  boomerangTurnAge: number;
+  boomerangLifeMult: number;
   boomerangReturnSpeedMult: number;
   boomerangReturnKbMult: number;
   scatterCount: number;
@@ -54,13 +55,18 @@ export interface ComputedEscalationStats {
   dashCdMult: number;
   dashDistMult: number;
   phaseDash: boolean;
+  phaseDashLinger: number;
   aegisDashDuration: number;
+  kbTakenMult: number;
   shieldDurMult: number;
   shieldCdMult: number;
   reflectSpeedBonusMult: number;
+  parryHealHp: number;
   homingTurnRate: number;
   lifestealRatio: number;
+  bonusMaxHp: number;
   secondWindHp: number;
+  secondWindInvuln: number;
 }
 
 export const ESCALATION_CATEGORY_META: Record<
@@ -98,11 +104,11 @@ export const ESCALATION_CARDS: readonly EscalationCardDef[] = [
     category: 'projectile',
     maxStacks: 3,
     accent: '#fb923c',
-    tagline: 'Fireballs arc back toward you after apex and can strike foes again on the return sweep.',
+    tagline: 'Fireballs fly full range with extended lifetime, then whip back toward you—synergizes with Ricochet.',
     tierBadges: [
-      'Returns to caster · +15% return KB',
-      '+18% reach · +16% return spd · +26% KB',
-      '+32% reach · +28% return spd · +34% KB',
+      '1.25s outbound · +35% lifetime · +15% return KB',
+      '1.45s outbound · +18% return spd · +26% KB',
+      '1.65s outbound · +30% return spd · +36% KB',
     ],
   },
   {
@@ -268,11 +274,11 @@ export const ESCALATION_CARDS: readonly EscalationCardDef[] = [
     category: 'defense',
     maxStacks: 3,
     accent: '#22d3ee',
-    tagline: 'Become intangible during Dash—canceling collided projectiles—with extra dash reach.',
+    tagline: 'Become intangible through Dash (canceling hit projectiles) with lingering phase, reach & faster recharge.',
     tierBadges: [
-      'Dash invuln · +14% reach · -8% Dash CD',
-      'Dash invuln · +24% reach · -14% Dash CD',
-      'Dash invuln · +31% reach · -19% Dash CD',
+      'Dash invuln (+0.10s) · +20% reach · -18% Dash CD',
+      'Dash invuln (+0.18s) · +33% reach · -30% Dash CD',
+      'Dash invuln (+0.25s) · +42% reach · -38% Dash CD',
     ],
   },
   {
@@ -282,11 +288,11 @@ export const ESCALATION_CARDS: readonly EscalationCardDef[] = [
     category: 'defense',
     maxStacks: 3,
     accent: '#38bdf8',
-    tagline: 'Finishing a Dash automatically flashes a free Reflect Shield without spending Reflect CD.',
+    tagline: 'Ending a Dash flashes a free Reflect Shield without spending CD, plus faster dashes & knockback resistance.',
     tierBadges: [
-      '0.24s free Reflect burst at Dash end',
-      '0.34s free Reflect burst at Dash end',
-      '0.42s free Reflect burst at Dash end',
+      '0.38s free Reflect · -12% Dash CD · -12% KB taken',
+      '0.52s free Reflect · -20% Dash CD · -20% KB taken',
+      '0.64s free Reflect · -26% Dash CD · -26% KB taken',
     ],
   },
   {
@@ -296,11 +302,11 @@ export const ESCALATION_CARDS: readonly EscalationCardDef[] = [
     category: 'defense',
     maxStacks: 3,
     accent: '#60a5fa',
-    tagline: 'Wider parry timing, faster Reflect recharge, and supercharged return volleys.',
+    tagline: 'Longer Reflect window, much faster recharge, blistering return volleys, and HP restored on every parry.',
     tierBadges: [
-      '+22% dur · -15% CD · +25% reflect spd',
-      '+36% dur · -25% CD · +40% reflect spd',
-      '+46% dur · -32% CD · +50% reflect spd',
+      '+28% dur · -24% CD · +30% spd · +10 HP on parry',
+      '+46% dur · -38% CD · +48% spd · +16 HP on parry',
+      '+58% dur · -48% CD · +60% spd · +20 HP on parry',
     ],
   },
   {
@@ -310,11 +316,11 @@ export const ESCALATION_CARDS: readonly EscalationCardDef[] = [
     category: 'defense',
     maxStacks: 3,
     accent: '#34d399',
-    tagline: 'Once per round, cheat death with 0.65s invulnerability and a radial shockwave push.',
+    tagline: 'Gain permanent bonus Max HP, and once per round cheat death with invuln, shockwave push & Dash reset.',
     tierBadges: [
-      'Survive at 1 HP · push foes & orbs back',
-      'Survive at 25 HP · push foes & orbs back',
-      'Survive at 45 HP · push foes & orbs back',
+      '+20 Max HP · Revive at 25 HP (1.0s invuln) + Dash reset',
+      '+35 Max HP · Revive at 45 HP (1.15s invuln) + Dash reset',
+      '+45 Max HP · Revive at 65 HP (1.3s invuln) + Dash reset',
     ],
   },
 
@@ -543,7 +549,8 @@ function pickTier<T>(table: readonly T[], stacks: number): T {
 
 export const DEFAULT_ESCALATION_STATS: ComputedEscalationStats = {
   boomerangLevel: 0,
-  boomerangRangeMult: 1,
+  boomerangTurnAge: 0,
+  boomerangLifeMult: 1,
   boomerangReturnSpeedMult: 1,
   boomerangReturnKbMult: 1,
   scatterCount: 1,
@@ -567,13 +574,18 @@ export const DEFAULT_ESCALATION_STATS: ComputedEscalationStats = {
   dashCdMult: 1,
   dashDistMult: 1,
   phaseDash: false,
+  phaseDashLinger: 0,
   aegisDashDuration: 0,
+  kbTakenMult: 1,
   shieldDurMult: 1,
   shieldCdMult: 1,
   reflectSpeedBonusMult: 1,
+  parryHealHp: 0,
   homingTurnRate: 0,
   lifestealRatio: 0,
+  bonusMaxHp: 0,
   secondWindHp: 0,
+  secondWindInvuln: 0,
 };
 
 export function computeEscalationStats(
@@ -621,9 +633,10 @@ export function computeEscalationStats(
 
   return {
     boomerangLevel: boomerang,
-    boomerangRangeMult: pickTier([1, 1.0, 1.18, 1.32], boomerang),
-    boomerangReturnSpeedMult: pickTier([1, 1.0, 1.16, 1.28], boomerang),
-    boomerangReturnKbMult: pickTier([1, 1.15, 1.26, 1.34], boomerang),
+    boomerangTurnAge: pickTier([0, 1.25, 1.45, 1.65], boomerang),
+    boomerangLifeMult: pickTier([1, 1.35, 1.5, 1.65], boomerang),
+    boomerangReturnSpeedMult: pickTier([1, 1.0, 1.18, 1.3], boomerang),
+    boomerangReturnKbMult: pickTier([1, 1.15, 1.26, 1.36], boomerang),
     scatterCount: pickTier([1, 3, 5, 7], scatter),
     scatterRadiusMult: scatter > 0 ? 0.64 : 1,
     scatterRangeMult: scatter > 0 ? 0.56 : 1,
@@ -644,17 +657,26 @@ export function computeEscalationStats(
     fireballKbMult: pickTier([1, 1.25, 1.4, 1.5], heavy),
     moveSpeedMult: pickTier([1, 1.12, 1.2], stride),
     dashCdMult:
-      Math.round(pickTier([1, 0.9, 0.83], stride) * pickTier([1, 0.92, 0.86, 0.81], phase) * 1000) /
-      1000,
-    dashDistMult: pickTier([1, 1.14, 1.24, 1.31], phase),
+      Math.round(
+        pickTier([1, 0.9, 0.83], stride) *
+          pickTier([1, 0.82, 0.7, 0.62], phase) *
+          pickTier([1, 0.88, 0.8, 0.74], aegisDash) *
+          1000
+      ) / 1000,
+    dashDistMult: pickTier([1, 1.2, 1.33, 1.42], phase),
     phaseDash: phase > 0,
-    aegisDashDuration: pickTier([0, 0.24, 0.34, 0.42], aegisDash),
-    shieldDurMult: pickTier([1, 1.22, 1.36, 1.46], mirror),
-    shieldCdMult: pickTier([1, 0.85, 0.75, 0.68], mirror),
-    reflectSpeedBonusMult: pickTier([1, 1.25, 1.4, 1.5], mirror),
+    phaseDashLinger: pickTier([0, 0.1, 0.18, 0.25], phase),
+    aegisDashDuration: pickTier([0, 0.38, 0.52, 0.64], aegisDash),
+    kbTakenMult: pickTier([1, 0.88, 0.8, 0.74], aegisDash),
+    shieldDurMult: pickTier([1, 1.28, 1.46, 1.58], mirror),
+    shieldCdMult: pickTier([1, 0.76, 0.62, 0.52], mirror),
+    reflectSpeedBonusMult: pickTier([1, 1.3, 1.48, 1.6], mirror),
+    parryHealHp: pickTier([0, 10, 16, 20], mirror),
     homingTurnRate: pickTier([0, 0.65, 1.05, 1.35], homing),
     lifestealRatio: pickTier([0, 0.18, 0.34, 0.5], vamp),
-    secondWindHp: pickTier([0, 1, 25, 45], secondWind),
+    bonusMaxHp: pickTier([0, 20, 35, 45], secondWind),
+    secondWindHp: pickTier([0, 25, 45, 65], secondWind),
+    secondWindInvuln: pickTier([0, 1.0, 1.15, 1.3], secondWind),
   };
 }
 

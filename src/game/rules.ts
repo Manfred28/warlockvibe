@@ -362,7 +362,7 @@ export function applyPlayerDerivedStats(
   const isFelhoundMod = Boolean(opts?.isFelhoundMod);
   const isFelhoundPhase = Boolean(opts?.isFelhoundPhase);
   const esc = opts?.escalationStats ?? null;
-  p.maxHp = getEffectiveMaxHp(p.upgrades, p.sacrifices);
+  p.maxHp = getEffectiveMaxHp(p.upgrades, p.sacrifices) + (esc?.bonusMaxHp ?? 0);
   const baseFireballCd = isFelhoundPhase
     ? BALL_PASS_COOLDOWN
     : getEffectiveFireballCd(p.upgrades, p.sacrifices, rebalance1v1, isFelhoundMod);

@@ -251,10 +251,9 @@ export interface Projectile {
   isSubProjectile?: boolean; // Cluster sparks never recursively split
   isBoomerang?: boolean;
   boomerangReturning?: boolean;
-  boomerangPeakDist?: number;
+  boomerangTurnAge?: number;
   boomerangReturnSpeed?: number;
   boomerangReturnKbMult?: number;
-  travelDist?: number;
   ricochetsLeft?: number;
   gravityRadius?: number;
   gravityForce?: number;

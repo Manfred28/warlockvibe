@@ -2015,7 +2015,7 @@ export class WarlockEngine {
       if (dist <= m.radius + p.radius) {
         const falloff = Math.max(0.55, 1 - (dist / (m.radius + p.radius)) * 0.45);
         const dmg = Math.round(meteorDmg * falloff);
-        const kb = meteorKb * falloff;
+        const kb = meteorKb * falloff * this.getPlayerEscStats(p).kbTakenMult;
         const nx = dist > 0.01 ? dx / dist : Math.cos(Math.random() * Math.PI * 2);
         const ny = dist > 0.01 ? dy / dist : Math.sin(Math.random() * Math.PI * 2);
 
@@ -2349,7 +2349,7 @@ export class WarlockEngine {
       if (dist <= blastRadius + p.radius) {
         const falloff = Math.max(0.55, 1 - (dist / (blastRadius + p.radius)) * 0.45);
         const dmg = baseDmg * falloff;
-        const kb = baseKb * falloff;
+        const kb = baseKb * falloff * this.getPlayerEscStats(p).kbTakenMult;
         const nx = dist > 0.01 ? dx / dist : Math.cos(Math.random() * Math.PI * 2);
         const ny = dist > 0.01 ? dy / dist : Math.sin(Math.random() * Math.PI * 2);
 
@@ -2554,10 +2554,10 @@ export class WarlockEngine {
       p.dashDirY = dy;
       const dashDur = DASH_DURATION_BY_LEVEL[p.upgrades.dashCooldown] * esc.dashDistMult;
       p.dashTimer = dashDur;
-      // Lv 3 Flame Step OR Escalation Phase Dash grants brief invuln/phase window while dashing
+      // Lv 3 Flame Step OR Escalation Phase Dash grants invuln/phase window (with Phase Dash linger)
       p.dashInvulnTimer =
         p.upgrades.dashCooldown >= 3 || esc.phaseDash
-          ? Math.min(DASH_INVULN_MAX_DURATION, dashDur)
+          ? Math.min(DASH_INVULN_MAX_DURATION, dashDur + esc.phaseDashLinger)
           : 0;
       p.dashCd = p.dashMaxCd;
       p.vx = dx * DASH_SPEED;
@@ -2588,7 +2588,9 @@ export class WarlockEngine {
         p.afterimages.push({ x: p.x, y: p.y, alpha: 0.55 });
       }
       if (p.dashTimer === 0) {
-        p.dashInvulnTimer = 0;
+        if (esc.phaseDashLinger <= 0) {
+          p.dashInvulnTimer = 0;
+        }
         // Trim residual dash momentum so dash distance stays compact (~half original)
         p.vx *= 0.45;
         p.vy *= 0.45;
@@ -2742,7 +2744,7 @@ export class WarlockEngine {
       : FIREBALL_MAX_AGE;
     maxAge *= esc.scatterRangeMult;
     if (esc.boomerangLevel > 0) {
-      maxAge = Math.max(maxAge * 1.45, 2.75);
+      maxAge = Math.max(maxAge * esc.boomerangLifeMult, 3.6);
     }
 
     let doubleCastGroupId: number | undefined;
@@ -2790,9 +2792,9 @@ export class WarlockEngine {
       pelletCount >= 7 ? 0.64 : pelletCount >= 5 ? 0.5 : pelletCount >= 3 ? 0.34 : 0;
     const dmgMult = esc.fireballDmgMult * esc.scatterDmgMult * (isTwinEcho ? 0.85 : 1);
     const kbMult = esc.fireballKbMult * esc.scatterKbMult * (isTwinEcho ? 0.88 : 1);
-    const boomerangPeakDist =
+    const boomerangTurnAge =
       esc.boomerangLevel > 0
-        ? Math.max(150, Math.min(340, 225 * esc.boomerangRangeMult * esc.scatterRangeMult))
+        ? esc.boomerangTurnAge * (esc.scatterCount > 1 ? 0.72 : 1)
         : 0;
     const maxPerPlayer = this.players.length > 4 ? 10 : 16;
 
@@ -2843,10 +2845,9 @@ export class WarlockEngine {
         kbMult: kbMult !== 1 ? kbMult : undefined,
         isBoomerang: esc.boomerangLevel > 0 ? true : undefined,
         boomerangReturning: false,
-        boomerangPeakDist: boomerangPeakDist || undefined,
+        boomerangTurnAge: boomerangTurnAge || undefined,
         boomerangReturnSpeed: esc.boomerangLevel > 0 ? esc.boomerangReturnSpeedMult : undefined,
         boomerangReturnKbMult: esc.boomerangLevel > 0 ? esc.boomerangReturnKbMult : undefined,
-        travelDist: 0,
         ricochetsLeft: esc.ricochetBounces > 0 ? esc.ricochetBounces : undefined,
         gravityRadius: esc.gravityRadius > 0 ? esc.gravityRadius : undefined,
         gravityForce: esc.gravityForce > 0 ? esc.gravityForce : undefined,
@@ -2912,13 +2913,12 @@ export class WarlockEngine {
         }
       }
 
-      // Boomerang Flame: decelerate into apex, then whip back toward caster
+      // Boomerang Flame: fly full outbound lifetime (synergizing with Ricochet), then whip back toward caster
       let caughtBoomerang = false;
-      if (proj.kind === 'fireball' && proj.isBoomerang && proj.boomerangPeakDist) {
-        const curSpd = Math.hypot(proj.vx, proj.vy);
+      if (proj.kind === 'fireball' && proj.isBoomerang && proj.boomerangTurnAge) {
         if (!proj.boomerangReturning) {
-          proj.travelDist = (proj.travelDist ?? 0) + curSpd * dt;
-          if (proj.travelDist >= proj.boomerangPeakDist) {
+          const pastOuterEdge = Math.hypot(proj.x, proj.y) > this.arenaMaxRadius + 150;
+          if (proj.age >= proj.boomerangTurnAge || pastOuterEdge) {
             proj.boomerangReturning = true;
             const owner = this.players.find((pl) => pl.id === proj.ownerId && pl.alive);
             const retSpd = Math.min(REFLECT_MAX_SPEED, proj.speed * (proj.boomerangReturnSpeed ?? 1));
@@ -2930,6 +2930,7 @@ export class WarlockEngine {
               proj.vx = -proj.vx;
               proj.vy = -proj.vy;
             }
+            this.spawnBurst(proj.x, proj.y, 7, '#fb923c', 150, 2.8);
           }
         } else {
           const owner = this.players.find((pl) => pl.id === proj.ownerId && pl.alive);
@@ -3392,7 +3393,7 @@ export class WarlockEngine {
       defEsc.reflectSpeedBonusMult;
     const mirrorBonus =
       defEsc.reflectSpeedBonusMult > 1
-        ? baseSpeed * (defEsc.reflectSpeedBonusMult - 1) * 0.45 * volleyDamp
+        ? baseSpeed * (defEsc.reflectSpeedBonusMult - 1) * 0.75 * volleyDamp
         : 0;
     const maxShieldSpeedBonus =
       defender.upgrades.shieldCooldown >= 3 ? SHIELD_MAX_LV_SPEED_BONUS * volleyDamp : 0;
@@ -3410,6 +3411,9 @@ export class WarlockEngine {
     proj.vy = dirY * newSpeed;
     proj.speed = newSpeed;
     proj.age = 0;
+    if (proj.isBoomerang) {
+      proj.boomerangReturning = false;
+    }
     if (proj.hasSplash) {
       proj.maxAge = Math.max(
         0.48,
@@ -3419,6 +3423,21 @@ export class WarlockEngine {
     proj.reflectedCount = priorReflects + 1;
     proj.reflectCooldown = REFLECT_REBOUNCE_COOLDOWN;
     proj.supercharged = proj.supercharged || isDashReflect || hasMaxShield;
+
+    // Mirror Aegis parry heal rewards skilled reflects
+    if (defEsc.parryHealHp > 0 && defender.hp < defender.maxHp) {
+      const healed = Math.min(defender.maxHp - defender.hp, defEsc.parryHealHp);
+      defender.hp += healed;
+      if (healed >= 1) {
+        this.spawnFloatingText(
+          defender.x + 18,
+          defender.y - 16,
+          `+${Math.round(healed)} HP`,
+          '#4ade80',
+          0.95
+        );
+      }
+    }
 
     if (priorReflects === 0) {
       // First reflect keeps full rewarding size bonuses
@@ -3550,7 +3569,8 @@ export class WarlockEngine {
       getProjectileKnockback(proj.radius, proj.speed) *
       (proj.supercharged ? 1.25 : 1.0) *
       lavaKbMult *
-      escKbMult;
+      escKbMult *
+      this.getPlayerEscStats(target).kbTakenMult;
     const pLen = Math.hypot(proj.vx, proj.vy) || 1;
     const nx = proj.vx / pLen;
     const ny = proj.vy / pLen;
@@ -3672,7 +3692,7 @@ export class WarlockEngine {
       if (dist <= splashRadius + p.radius) {
         const falloff = Math.max(0.5, 1 - (dist / (splashRadius + p.radius)) * 0.5);
         const dmg = baseDmg * falloff;
-        const kb = baseKb * falloff;
+        const kb = baseKb * falloff * this.getPlayerEscStats(p).kbTakenMult;
         const nx = dist > 0.01 ? dx / dist : Math.cos(Math.random() * Math.PI * 2);
         const ny = dist > 0.01 ? dy / dist : Math.sin(Math.random() * Math.PI * 2);
 
@@ -3706,7 +3726,8 @@ export class WarlockEngine {
     if (!victim.secondWindUsed && victimEsc.secondWindHp > 0) {
       victim.secondWindUsed = true;
       victim.hp = Math.min(victim.maxHp, victimEsc.secondWindHp);
-      victim.invulnTimer = 0.65;
+      victim.invulnTimer = victimEsc.secondWindInvuln || 1.0;
+      victim.dashCd = 0;
       victim.dashTimer = 0;
       victim.dashInvulnTimer = 0;
       victim.rootedTimer = 0;
@@ -4798,7 +4819,9 @@ export class WarlockEngine {
               continue;
             }
 
-            const dashKnockback = DASH_KNOCKBACK_BY_LEVEL[rammer.upgrades.dashCooldown];
+            const dashKnockback =
+              DASH_KNOCKBACK_BY_LEVEL[rammer.upgrades.dashCooldown] *
+              this.getPlayerEscStats(target).kbTakenMult;
             if (target.rootedTimer <= 0) {
               target.vx += dirX * dashKnockback;
               target.vy += dirY * dashKnockback;
