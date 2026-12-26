@@ -49,9 +49,9 @@ interface ArenaRulesPanelProps {
 }
 
 const BOT_DIFFICULTY_OPTIONS: Array<{ value: BotDifficulty; label: string; hint: string }> = [
-  { value: 'easy', label: 'Easy', hint: 'Relaxed aim, slower reactions & simpler combos' },
-  { value: 'medium', label: 'Medium', hint: 'Balanced bots with moderate parry & aim accuracy' },
-  { value: 'high', label: 'High', hint: 'Full-strength competitive caldera bots' },
+  { value: 'easy', label: 'Easy', hint: 'Moderate challenge for casual players · slower human reactions & forgiving aim' },
+  { value: 'medium', label: 'Medium', hint: 'Balanced for average players · realistic human reflexes, tracking & parries' },
+  { value: 'high', label: 'Hard', hint: 'Sharp reactions, stronger leading & tactical skill usage' },
 ];
 
 export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
@@ -252,7 +252,7 @@ export const ArenaRulesPanel: React.FC<ArenaRulesPanelProps> = ({
       ? 'Easy'
       : matchOptions.botDifficulty === 'medium'
         ? 'Medium'
-        : 'High';
+        : 'Hard';
 
   // Read-only Guest summary (unboxed inline typography, zero pills)
   if (readOnly) {

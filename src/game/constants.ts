@@ -263,7 +263,7 @@ export const ALL_SKILL_KEYS: SkillKey[] = [
   'swap',
   'meteor',
 ];
-export const DEFAULT_BOT_DIFFICULTY: BotDifficulty = 'high';
+export const DEFAULT_BOT_DIFFICULTY: BotDifficulty = 'medium';
 
 export const POWERUP_META: Record<
   PowerupKind,
